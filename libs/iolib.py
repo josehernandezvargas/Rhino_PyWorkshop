@@ -152,6 +152,27 @@ def is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+def as_list(value: Any) -> list:
+    """Normalise a Grasshopper input to a Python list.
+
+    None -> []; a list or tuple -> a list copy; any other non-string iterable
+    (for example the .NET List a list-access input can deliver) -> a list of
+    its items; anything else (one item from an item-access input) -> [value].
+    Objects that are themselves iterable, such as a Rhino Polyline, are
+    expanded: wrap them in a list first if they are meant as one item.
+    """
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple)):
+        return list(value)
+    if isinstance(value, (str, bytes)):
+        return [value]
+    try:
+        return list(value)
+    except TypeError:
+        return [value]
+
+
 def require_list(name: str, value: Any) -> list | tuple:
     """Ensure value is a list/tuple and return it, else raise ValidationError."""
     if value is None or not isinstance(value, (list, tuple)):

@@ -2,6 +2,7 @@
 
 from .iolib import (
     ValidationError,
+    as_list,
     is_number,
     read_csv,
     read_xlsx,
@@ -22,6 +23,7 @@ __all__ = [
     "ValidationError",
     "report_issue",
     "is_number",
+    "as_list",
     "require_list",
     "require_nonempty_list",
     "validate_scalar",

@@ -186,7 +186,7 @@ unless specifically asked to.
 
 | File | Role | Rhino-dependent? |
 |---|---|---|
-| `iolib.py` | CSV/XLSX read/write **and** shared input validation (`ValidationError`, `report_issue`, `is_number`, `require_list`/`require_nonempty_list`, `validate_scalar`, `validate_type`). The only pure-CPython file. | No |
+| `iolib.py` | CSV/XLSX read/write **and** shared input validation (`ValidationError`, `report_issue`, `is_number`, `as_list`, `require_list`/`require_nonempty_list`, `validate_scalar`, `validate_type`). The only pure-CPython file. | No |
 | `geometrylib.py` | Interpolation (`lerp`, `lerp_bias`, `invlerp`, `remap`, `lerppts`), clamping (`minmaxcap`/`minmaxcaplist`), `bbox_bounds`, angle math (`shortestangle`, `absoluteangle`, `plane_to_abc`), `timestamp`, `normalize_pattern`, `flattenlist`, and `validate_input` (thin wrapper over `iolib.validate_type`). Leaf module — no other `libs/` dependency besides `iolib`. | Yes |
 | `curvelib.py` | Curve construction/measurement helpers: `centercrv`/`centercrv_dir`, `divide_crv_equal`, `bboxplanedomain`, `curveselfintersection`/`curveselfintersection2`, `sort_curves_z`, `spiralise`, `rounded_rectangle`, `offset_crv_both_sides`, etc. Imports `geometrylib`, `iolib`. | Yes |
 | `printlib.py` | Print-path prep: `centerobject`, `leveltoplatform`, `selfclosestpt2`, `slice_brep_uniform` (older `rs.AddSrfContourCrvs`-based slicer, currently unused by any script), `stack_curves_by_pattern`, `materialestimation` (FFF/3DCP volume-from-length estimate), `bead_footprint` (Rhino adapter for `beadlib`: curves/GUIDs in the layer plane -> planar Breps, outlines, areas and optional island Breps per branch; bead width from `machine_settings/` via `gcodelib.load_machine_properties` when not given). `gcodeline` here is a **thin re-export of `gcodelib.gcodeline`** — kept only because `ultimaker_standalone.py` still calls `pl.gcodeline`. Imports `curvelib`, `geometrylib`, `gcodelib`, `iolib`. | Yes |
@@ -227,7 +227,8 @@ of `iolib`'s public surface, not a functional package boundary.
   inputs `curve, bead_width, corner_style, end_cap, corner_blend, corner_bulge,
   corner_mitre, fuse_gap, union, tolerance, plane, machine`, outputs `surfaces,
   outlines, areas, islands, info`. Islands are computed only when the component has
-  an output named `islands`).
+  an output named `islands`. `curve` must be set to List Access; the script warns
+  otherwise).
 
 ### 3.3 `machine_settings/`
 
@@ -357,7 +358,7 @@ already-scoped-out targets (not yet implemented):
   currently leaf-adjacent (only depend on `geometrylib`/`iolib`) — don't have them
   import `printlib`/`curvelib` back.
 - **New validation should go through `iolib`'s helpers**
-  (`is_number`, `require_list`/`require_nonempty_list`, `validate_scalar`,
+  (`is_number`, `as_list`, `require_list`/`require_nonempty_list`, `validate_scalar`,
   `validate_type`, `ValidationError`, `report_issue`) rather than hand-rolling a new
   `isinstance`/`raise ValueError` pattern — this repo had 6+ independently
   reimplemented versions of the same numeric-range check before the Phase 1 cleanup;
@@ -516,3 +517,17 @@ New (headless-verified; the Rhino side still needs a GH run):
 Needs a manual GH run: `scripts/bead_footprint.py` (Brep creation with holes, island
 Breps, plane transforms, the output-name check behind `islands`, first-run shapely
 install via `# r:`).
+
+### 2026-11-30 — bead_footprint list inputs
+
+- Bug: `scripts/bead_footprint.py` failed with "curves should be a list or tuple."
+  `iolib.require_list` only accepts Python lists/tuples, but a GH input arrives as a
+  single object (Item Access) or, with List Access, possibly as a .NET list. The same
+  applied to `bead_width`.
+- New `iolib.as_list(value)`: None -> [], list/tuple/other non-string iterable ->
+  list, single item -> [item]. Use it to normalise GH inputs before `require_list`.
+- `printlib.bead_footprint` normalises `curves` and `bead_width` with `as_list`; the
+  script does too and warns when `curve` is set to Item Access (the component would
+  then run once per curve and never merge beads).
+- Headless-checked against stub Rhino modules (single curve, single width, .NET-like
+  list, tuple, empty list, None items, GUID). Needs a GH re-run of the component.

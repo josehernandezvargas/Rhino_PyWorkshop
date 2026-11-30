@@ -297,19 +297,20 @@ def bead_footprint(curves, bead_width=None, corner_style="round", end_cap="round
     import System
     import beadlib as bl
 
-    curves = [rs.coercecurve(c, -1, True) for c in io.require_nonempty_list("curves", curves) if c is not None]
+    # inputs may arrive as one item, a Python list or a .NET list (GH item/list access)
+    curves = [rs.coercecurve(c, -1, True) for c in io.require_nonempty_list("curves", io.as_list(curves)) if c is not None]
     if not curves:
         raise io.ValidationError("bead_footprint: no valid curves.")
 
     # bead width: explicit value(s), else the machine profile
-    if bead_width is None or (isinstance(bead_width, (list, tuple)) and len(bead_width) == 0):
+    widths = [w for w in io.as_list(bead_width) if w is not None]
+    if not widths:
         if not machine:
             raise io.ValidationError("bead_footprint: give a bead_width or a machine profile with 'bead_width'.")
         profile = gcl.load_machine_properties(machine)
         if "bead_width" not in profile:
             raise io.ValidationError("bead_footprint: machine profile '{}' has no 'bead_width'.".format(machine))
-        bead_width = profile["bead_width"]
-    widths = list(bead_width) if isinstance(bead_width, (list, tuple)) else [bead_width]
+        widths = [profile["bead_width"]]
     widths = [io.validate_scalar("bead_width", w, min_value=0, allow_zero=False) for w in widths]
     if len(widths) not in (1, len(curves)):
         raise io.ValidationError("bead_footprint: bead_width needs one value, or one per curve "

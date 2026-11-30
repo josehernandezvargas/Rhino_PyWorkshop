@@ -53,8 +53,10 @@ import iolib as io
 import printlib as pl
 
 
-curve = curve if 'curve' in globals() and curve else []
-bead_width = bead_width if 'bead_width' in globals() and bead_width else None
+curve = io.as_list(curve) if 'curve' in globals() else []
+curve = [c for c in curve if c is not None]
+bead_width = io.as_list(bead_width) if 'bead_width' in globals() else []
+bead_width = [w for w in bead_width if w is not None] or None
 corner_style = corner_style if 'corner_style' in globals() and corner_style else "round"
 end_cap = end_cap if 'end_cap' in globals() and end_cap else "round"
 corner_blend = corner_blend if 'corner_blend' in globals() and corner_blend is not None else 20.0
@@ -75,14 +77,31 @@ def _has_output(name):
         return True
 
 
+def _is_list_access(name):
+    """False when the input `name` is set to Item Access on the component."""
+    try:
+        from Grasshopper.Kernel import GH_ParamAccess
+        for p in ghenv.Component.Params.Input:
+            if p.NickName == name or p.Name == name:
+                return p.Access == GH_ParamAccess.list
+    except Exception:
+        pass
+    return True
+
+
 surfaces = outlines = areas = islands = None
 info = ""
+
+if curve and not _is_list_access("curve"):
+    io.report_issue("Set the 'curve' input to List Access (right-click > List Access): with Item "
+                    "Access the script runs once per curve and beads are never merged.",
+                    "warning", ghenv.Component)
 
 if not curve:
     info = "Connect toolpath curves to curve."
 else:
     if bead_width is None and machine is None:
-        bead_width = 40.0
+        bead_width = [40.0]
     try:
         surf_list, outline_list, area_list, island_list, opt = pl.bead_footprint(
             curve, bead_width=bead_width, corner_style=corner_style, end_cap=end_cap,
@@ -96,7 +115,7 @@ else:
         islands = th.list_to_tree(island_list)
         if bead_width is None:
             width_txt = "{} (from {})".format(opt.bead_width, machine)
-        elif isinstance(bead_width, (list, tuple)) and len(bead_width) > 1:
+        elif len(bead_width) > 1:
             width_txt = "per curve"
         else:
             width_txt = opt.bead_width
