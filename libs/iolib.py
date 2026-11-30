@@ -173,6 +173,45 @@ def as_list(value: Any) -> list:
         return [value]
 
 
+def to_float(name: str, value: Any) -> float:
+    """Number or numeric text -> float, else raise ValidationError.
+
+    A GH Panel connected to an input without a type hint delivers text
+    ("40"), so component scripts convert their inputs with this before
+    passing them to library functions, which expect real numbers.
+    """
+    if is_number(value):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return float(value.strip())
+        except ValueError:
+            pass
+    raise ValidationError("{} must be numeric (got {!r}).".format(name, value))
+
+
+_TRUE_TEXT = ("true", "1", "yes", "y", "on")
+_FALSE_TEXT = ("false", "0", "no", "n", "off")
+
+
+def to_bool(name: str, value: Any) -> bool:
+    """bool, 0/1 or true/false text -> bool, else raise ValidationError.
+
+    bool("False") is True, so text from a GH Panel must not go through bool().
+    """
+    if isinstance(value, bool):
+        return value
+    if is_number(value) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in _TRUE_TEXT:
+            return True
+        if text in _FALSE_TEXT:
+            return False
+    raise ValidationError("{} must be true or false (got {!r}).".format(name, value))
+
+
 def require_list(name: str, value: Any) -> list | tuple:
     """Ensure value is a list/tuple and return it, else raise ValidationError."""
     if value is None or not isinstance(value, (list, tuple)):

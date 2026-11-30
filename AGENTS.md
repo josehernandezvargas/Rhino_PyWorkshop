@@ -186,7 +186,7 @@ unless specifically asked to.
 
 | File | Role | Rhino-dependent? |
 |---|---|---|
-| `iolib.py` | CSV/XLSX read/write **and** shared input validation (`ValidationError`, `report_issue`, `is_number`, `as_list`, `require_list`/`require_nonempty_list`, `validate_scalar`, `validate_type`). The only pure-CPython file. | No |
+| `iolib.py` | CSV/XLSX read/write **and** shared input validation (`ValidationError`, `report_issue`, `is_number`, `as_list`, `to_float`, `to_bool`, `require_list`/`require_nonempty_list`, `validate_scalar`, `validate_type`). The only pure-CPython file. | No |
 | `geometrylib.py` | Interpolation (`lerp`, `lerp_bias`, `invlerp`, `remap`, `lerppts`), clamping (`minmaxcap`/`minmaxcaplist`), `bbox_bounds`, angle math (`shortestangle`, `absoluteangle`, `plane_to_abc`), `timestamp`, `normalize_pattern`, `flattenlist`, and `validate_input` (thin wrapper over `iolib.validate_type`). Leaf module — no other `libs/` dependency besides `iolib`. | Yes |
 | `curvelib.py` | Curve construction/measurement helpers: `centercrv`/`centercrv_dir`, `divide_crv_equal`, `bboxplanedomain`, `curveselfintersection`/`curveselfintersection2`, `sort_curves_z`, `spiralise`, `rounded_rectangle`, `offset_crv_both_sides`, etc. Imports `geometrylib`, `iolib`. | Yes |
 | `printlib.py` | Print-path prep: `centerobject`, `leveltoplatform`, `selfclosestpt2`, `slice_brep_uniform` (older `rs.AddSrfContourCrvs`-based slicer, currently unused by any script), `stack_curves_by_pattern`, `materialestimation` (FFF/3DCP volume-from-length estimate), `bead_footprint` (Rhino adapter for `beadlib`: curves/GUIDs in the layer plane -> planar Breps, outlines, areas and optional island Breps per branch; bead width from `machine_settings/` via `gcodelib.load_machine_properties` when not given). `gcodeline` here is a **thin re-export of `gcodelib.gcodeline`** — kept only because `ultimaker_standalone.py` still calls `pl.gcodeline`. Imports `curvelib`, `geometrylib`, `gcodelib`, `iolib`. | Yes |
@@ -358,7 +358,7 @@ already-scoped-out targets (not yet implemented):
   currently leaf-adjacent (only depend on `geometrylib`/`iolib`) — don't have them
   import `printlib`/`curvelib` back.
 - **New validation should go through `iolib`'s helpers**
-  (`is_number`, `as_list`, `require_list`/`require_nonempty_list`, `validate_scalar`,
+  (`is_number`, `as_list`, `to_float`, `to_bool`, `require_list`/`require_nonempty_list`, `validate_scalar`,
   `validate_type`, `ValidationError`, `report_issue`) rather than hand-rolling a new
   `isinstance`/`raise ValueError` pattern — this repo had 6+ independently
   reimplemented versions of the same numeric-range check before the Phase 1 cleanup;
@@ -529,5 +529,12 @@ install via `# r:`).
 - `printlib.bead_footprint` normalises `curves` and `bead_width` with `as_list`; the
   script does too and warns when `curve` is set to Item Access (the component would
   then run once per curve and never merge beads).
+- Numbers and booleans typed in a GH Panel reach an untyped input as text: `"40"`
+  failed `validate_scalar` ("must be numeric"), and `bool("False")` is True, so
+  `union = "False"` silently merged everything. New `iolib.to_float(name, value)` and
+  `iolib.to_bool(name, value)` convert GH input values; the script uses them before
+  calling `printlib`, which stays strict. Output change: `union` given as "False"
+  text now really returns one footprint per curve.
 - Headless-checked against stub Rhino modules (single curve, single width, .NET-like
-  list, tuple, empty list, None items, GUID). Needs a GH re-run of the component.
+  list, tuple, empty list, None items, GUID, Panel text for numbers and booleans).
+  Needs a GH re-run of the component.

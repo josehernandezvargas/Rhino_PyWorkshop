@@ -100,9 +100,18 @@ if curve and not _is_list_access("curve"):
 if not curve:
     info = "Connect toolpath curves to curve."
 else:
-    if bead_width is None and machine is None:
-        bead_width = [40.0]
     try:
+        # numbers and booleans may arrive as text from a Panel without a type hint
+        if bead_width is not None:
+            bead_width = [io.to_float("bead_width", w) for w in bead_width]
+        elif machine is None:
+            bead_width = [40.0]
+        corner_blend = io.to_float("corner_blend", corner_blend)
+        corner_bulge = io.to_float("corner_bulge", corner_bulge)
+        corner_mitre = io.to_float("corner_mitre", corner_mitre)
+        fuse_gap = io.to_float("fuse_gap", fuse_gap)
+        tolerance = io.to_float("tolerance", tolerance)
+        union = io.to_bool("union", union)
         surf_list, outline_list, area_list, island_list, opt = pl.bead_footprint(
             curve, bead_width=bead_width, corner_style=corner_style, end_cap=end_cap,
             corner_blend=corner_blend, corner_bulge=corner_bulge, corner_mitre=corner_mitre,
