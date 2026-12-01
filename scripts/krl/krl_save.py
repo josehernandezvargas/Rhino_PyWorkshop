@@ -688,13 +688,14 @@ def approach_ptp(blocks, status):
     raise io.ValidationError("The code has no LIN move for the approach PTP.")
 
 
-def build_program(krl_obj, blocks, start_pos, tool, base, ptp_vel):
+def build_program(krl_obj, blocks, start_pos, end_pos=None tool, base, ptp_vel):
     """Complete program: header, approach PTP, calls to the subprograms, END, and the subprograms.
 
     Args:
         krl_obj (kukalib.KukaKRL): new program object.
         blocks (list[tuple[str, list[str]]]): subprograms from split_blocks().
         start_pos (list[float]): joint angles A1..A6, degrees.
+        end_pos (list[float]): joint angles A1..A6, degrees.
         tool (int): tool number (1 to 16).
         base (int): base number (1 to 16).
         ptp_vel (float): PTP speed, percent.
@@ -705,6 +706,8 @@ def build_program(krl_obj, blocks, start_pos, tool, base, ptp_vel):
     Raises:
         iolib.ValidationError: a name is not valid, is used two times, or is the program name.
     """
+
+    end_pos = start_pos if end_pos is None else end_pos
     seen = set([krl_obj.name.upper()])
     for name, _ in blocks:
         if kl.krl_name(name) != name:
@@ -720,6 +723,7 @@ def build_program(krl_obj, blocks, start_pos, tool, base, ptp_vel):
         krl_obj.add_line("{} ( )".format(name))
     for _, block in blocks:
         krl_obj.subprograms.append(list(block))
+    krl_obj.ptp(end_pos) # adds a end position
     return krl_obj.full_program()
 
 

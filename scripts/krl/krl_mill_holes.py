@@ -249,7 +249,7 @@ def helix_arcs(center, x_axis, y_axis, z_axis, radius, direction, n_turns, heigh
 
 sub_name = globals().get("sub_name", None) or "MILL_HOLES"
 krl_name = globals().get("krl_name", None) or "MILL_TEST"
-start_pos = globals().get("start_pos", None)
+# start_pos = globals().get("start_pos", None)
 
 # Parameters - validate inputs using iolib
 
@@ -419,7 +419,7 @@ A, B, C = gl.plane_to_abc(center_pt, x_axis, y_axis)
 
 
 def mill_holes(krl_obj, sub_name, planes, diameter, depth, tool_diameter, target_stepdown,
-               step_finish, rad_finish, z_start, z_travel, v_travel, v_retract, v_cutting,
+               step_finish, rad_finish, z_start, z_travel, v_travel, v_retract, v_cutting, v_plunge=None,
                rough_dir=-1, flip_tool=False, target_stepover=0.25, dwell=1.0, approx_dis=0.2,
                component=None):
     """Write ONE KRL subprogram that mills a hole at each plane, with CIRC moves.
@@ -446,7 +446,7 @@ def mill_holes(krl_obj, sub_name, planes, diameter, depth, tool_diameter, target
         rough_dir (int): roughing direction, -1 clockwise or +1 counter-clockwise,
             seen against the plane Z axis. Finishing is always counter-clockwise.
         flip_tool (bool): turn the tool 180 degrees about its X axis (see kukalib.pose).
-        stepover (float): radial step between turns, fraction of tool_diameter.
+        target_stepover (float): radial step between turns, fraction of tool_diameter.
         dwell (float): dwell after the first contact, seconds.
         approx_dis (float): $APO.CDIS in mm, used between chained arcs.
         component (Grasshopper component | None): shows warnings on the component.
@@ -470,6 +470,7 @@ def mill_holes(krl_obj, sub_name, planes, diameter, depth, tool_diameter, target
     v_travel = check_speed(v_travel, "v_travel", component)
     v_retract = check_speed(v_retract, "v_retract", component)
     v_cutting = check_speed(v_cutting, "v_cutting", component)
+    v_plunge = v_cutting/2 if v_plunge is None else check_speed(v_plunge, "v_plunge", component) # if not specified, v_plunge is half cutting speed
     if rough_dir not in (-1, 1):
         raise io.ValidationError("rough_dir must be 1 (counter-clockwise) or -1 (clockwise).")
     if diameter <= tool_diameter:
