@@ -688,7 +688,7 @@ def approach_ptp(blocks, status):
     raise io.ValidationError("The code has no LIN move for the approach PTP.")
 
 
-def build_program(krl_obj, blocks, start_pos, end_pos=None, tool, base, ptp_vel):
+def build_program(krl_obj, blocks, start_pos, tool, base, ptp_vel, end_pos=None):
     """Complete program: header, approach PTP, calls to the subprograms, END, and the subprograms.
 
     Args:
