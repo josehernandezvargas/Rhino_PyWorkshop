@@ -386,6 +386,7 @@ class KukaKRL:
     MAX_LIN_VELOCITY_MPS = 0.25  # hardcoded safety cap: 250 mm/s, LIN moves must never exceed this
     PTP_WARN_PERCENT = 10.0  # hardcoded safety threshold: warn above this PTP speed
     PTP_MAX_PERCENT = 25.0  # hardcoded safety cap: PTP speed must never exceed this
+    PTP_T1_MAX_PERCENT = 100.0  # only valid inside IF $MODE_OP==#T1 (the controller caps the TCP at 250 mm/s there)
     XYZ_DECIMALS = 1  # decimals of X, Y, Z in Cartesian targets (mm)
     ABC_DECIMALS = 2  # decimals of A, B, C in Cartesian targets (degrees)
 
@@ -405,6 +406,7 @@ class KukaKRL:
         self._target = None  # open subprogram line list, or None for the main program
         self._decl_index = None  # where KRL declarations get spliced (set by krl_header)
         self._spline_open = False  # between start_spline() and end_spline()
+        self._ptp_mode_speeds = None  # (t1_percent, other_percent) repeated before every PTP, or None
         self._spline_segments = 0
 
     def _emit(self, line: str):
@@ -609,6 +611,52 @@ class KukaKRL:
         percent = self._sanitize_ptp_velocity_percent(percent)
         self._emit("BAS (#VEL_PTP,{:.1f})".format(percent))
 
+    def set_ptp_velocity_by_mode(self, t1_percent: float = 100.0, other_percent: float = 10.0,
+                                 every_ptp: bool = True):
+        """PTP speed that depends on the operating mode.
+
+        t1_percent    used only when $MODE_OP==#T1 (up to PTP_T1_MAX_PERCENT). The controller limits
+                      the TCP to 250 mm/s in T1, so a high value is safe there.
+        other_percent used in T2, AUT and EXT. It goes through the normal warning and the
+                      PTP_MAX_PERCENT cap.
+        every_ptp     True: repeat the IF before every ptp(), ptp_pose() and ptp_rel(), so a stop,
+                      a mode change and a resume cannot keep the T1 value in another mode.
+        """
+        self._no_spline("BAS (#VEL_PTP)")
+        t1 = self._validate_percent(t1_percent, "PTP velocity percent (T1)",
+                                    max_value=self.PTP_T1_MAX_PERCENT)
+        other = self._sanitize_ptp_velocity_percent(other_percent)
+        if other > t1:
+            raise ValueError("The T1 PTP speed must not be lower than the speed for other modes.")
+        self._ptp_mode_speeds = (t1, other) if every_ptp else None
+        self._emit_ptp_mode_speed(t1, other)
+
+    def clear_ptp_mode_speeds(self):
+        """Stop repeating the mode IF before each PTP. The last emitted speed stays active."""
+        self._ptp_mode_speeds = None
+
+    def _emit_ptp_mode_speed(self, t1, other):
+        self._emit("IF $MODE_OP==#T1 THEN")
+        self._emit("  BAS (#VEL_PTP,{:.1f})".format(t1))
+        self._emit("ELSE")
+        self._emit("  BAS (#VEL_PTP,{:.1f})".format(other))
+        self._emit("ENDIF")
+
+    def _emit_ptp_speed_if_needed(self):
+        if self._ptp_mode_speeds:
+            self._emit_ptp_mode_speed(*self._ptp_mode_speeds)
+
+    def limit_override_outside_t1(self, max_percent: float = 30.0, halt: bool = False):
+        """Outside T1, lower the program override $OV_PRO to max_percent when it is higher.
+
+        halt=True: write HALT instead, so the operator decides (better for production runs).
+        """
+        self._no_spline("$OV_PRO")
+        p = self._validate_percent(max_percent, "Override limit", max_value=100)
+        self._emit("IF ($MODE_OP<>#T1) AND ($OV_PRO>{:.0f}) THEN".format(p))
+        self._emit("  HALT" if halt else "  $OV_PRO={:.0f}".format(p))
+        self._emit("ENDIF")
+
     def set_ptp_acceleration(self, percent: float):
         """Set the PTP axis acceleration in percent (0-100]."""
         self._no_spline("BAS (#ACC_PTP)")
@@ -802,6 +850,7 @@ class KukaKRL:
         (needs $APO.CPTP, see set_approximation).
         """
         self._no_spline("PTP")
+        self._emit_ptp_speed_if_needed()
         axes = _numbers(position, 6, "Position", "(A1, A2, A3, A4, A5, A6)")
         e1, e2 = _numbers((e1, e2), 2, "External axes", "(E1, E2)")
         a1, a2, a3, a4, a5, a6 = (_krl_num(v) for v in axes)
@@ -821,6 +870,7 @@ class KukaKRL:
         approx: None (exact) or "C_PTP".
         """
         self._no_spline("PTP")
+        self._emit_ptp_speed_if_needed()
         values = _pose6(pose, "PTP pose")
         status = _status_number(status, "Status", 7)
         turn = _status_number(turn, "Turn", 63)
@@ -831,6 +881,7 @@ class KukaKRL:
         """Point-to-point motion by joint offsets in degrees from the current axis position
         (PTP_REL {A1 10, A6 -5}). Only non-zero offsets are written."""
         self._no_spline("PTP_REL")
+        self._emit_ptp_speed_if_needed()
         parts = []
         for label, value in zip(("A1", "A2", "A3", "A4", "A5", "A6"), (a1, a2, a3, a4, a5, a6)):
             value = _finite(value, f"PTP_REL {label}")
