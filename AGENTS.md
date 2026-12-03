@@ -56,6 +56,11 @@ rhinoscriptsyntax` immediately.
 
 - `iolib.py` is the **one exception**: pure standard library + optional `openpyxl`,
   no Rhino imports. It is fully importable and testable in plain CPython.
+- `sectionlib.py` is Rhino-free as well (shapely + `beadlib` + `iolib`; fairyfly-therm
+  imported only inside `section_model`), with headless tests in `tests/test_sectionlib.py`.
+  `scripts/thermal_section.py` is the one script that also runs from the command line:
+  it adds `libs/` to `sys.path` itself when `ghenv` is absent, and must keep working in
+  both modes (GH entry point guarded by `'ghenv' in globals()`, CLI by `__main__`).
 - `beadlib.py` is likewise Rhino-free (shapely + `iolib`) and has headless tests in
   `tests/test_beadlib.py`. Its Rhino side (curves in, Breps out) is
   `printlib.bead_footprint`, which imports `beadlib` inside the function so that
@@ -135,15 +140,17 @@ gl`, not `from . import geometrylib` or `from libs import geometrylib`).
   `iolib` ← `geometrylib` ← `curvelib`, `srflib` ← `printlib`, `gcodelib`; `printlib`
   also imports `gcodelib` (for the shared `gcodeline`/flow logic) and `curvelib` (for
   `centercrv`, `curveselfintersection`). `beadlib` depends only on `iolib` (+ shapely)
-  and is imported lazily by `printlib.bead_footprint`. Keep this a DAG — `gcodelib.py` and
+  and is imported lazily by `printlib.bead_footprint`. `sectionlib` depends on `beadlib`
+  and `iolib`; no other lib imports it (the script calls it directly). Keep this a DAG — `gcodelib.py` and
   `kukalib.py` must never import `printlib.py` or `curvelib.py` back, or you'll create
   a cycle.
 
 ### 2.4 No test suite, no CI, no way to execute geometry code headless
 
 There is no general `pytest`/`unittest` suite in this repo, and there cannot easily be
-one for the `libs/` files that touch Rhino. The exception is `tests/test_beadlib.py`
-(run `python tests/test_beadlib.py`; needs shapely), which covers `beadlib.py`. Practical verification tiers, in order of
+one for the `libs/` files that touch Rhino. The exceptions are `tests/test_beadlib.py`
+and `tests/test_sectionlib.py` (run `python tests/<file>`; need shapely, the `.thmz`
+tests also fairyfly-therm), which cover `beadlib.py` and `sectionlib.py`. Practical verification tiers, in order of
 what's actually available to an agent:
 
 1. **Syntax check** (`python -m py_compile <file>`) — catches typos, indentation,
@@ -189,10 +196,11 @@ unless specifically asked to.
 | `iolib.py` | CSV/XLSX read/write **and** shared input validation (`ValidationError`, `report_issue`, `is_number`, `as_list`, `to_float`, `to_bool`, `require_list`/`require_nonempty_list`, `validate_scalar`, `validate_type`). The only pure-CPython file. | No |
 | `geometrylib.py` | Interpolation (`lerp`, `lerp_bias`, `invlerp`, `remap`, `lerppts`), clamping (`minmaxcap`/`minmaxcaplist`), `bbox_bounds`, angle math (`shortestangle`, `absoluteangle`, `plane_to_abc`), `timestamp`, `normalize_pattern`, `flattenlist`, and `validate_input` (thin wrapper over `iolib.validate_type`). Leaf module — no other `libs/` dependency besides `iolib`. | Yes |
 | `curvelib.py` | Curve construction/measurement helpers: `centercrv`/`centercrv_dir`, `divide_crv_equal`, `bboxplanedomain`, `curveselfintersection`/`curveselfintersection2`, `sort_curves_z`, `spiralise`, `rounded_rectangle`, `offset_crv_both_sides`, etc. Imports `geometrylib`, `iolib`. | Yes |
-| `printlib.py` | Print-path prep: `centerobject`, `leveltoplatform`, `selfclosestpt2`, `slice_brep_uniform` (older `rs.AddSrfContourCrvs`-based slicer, currently unused by any script), `stack_curves_by_pattern`, `materialestimation` (FFF/3DCP volume-from-length estimate), `bead_footprint` (Rhino adapter for `beadlib`: curves/GUIDs in the layer plane -> planar Breps, outlines, areas and optional island Breps per branch; bead width from `machine_settings/` via `gcodelib.load_machine_properties` when not given). `gcodeline` here is a **thin re-export of `gcodelib.gcodeline`** — kept only because `ultimaker_standalone.py` still calls `pl.gcodeline`. Imports `curvelib`, `geometrylib`, `gcodelib`, `iolib`. | Yes |
+| `printlib.py` | Print-path prep: `centerobject`, `leveltoplatform`, `selfclosestpt2`, `slice_brep_uniform` (older `rs.AddSrfContourCrvs`-based slicer, currently unused by any script), `stack_curves_by_pattern`, `materialestimation` (FFF/3DCP volume-from-length estimate), `curves_to_xyz_paths`/`rings_to_breps`/`points_to_polylines` (Rhino <-> point lists for Rhino-free libs such as `sectionlib`), `bead_footprint` (Rhino adapter for `beadlib`: curves/GUIDs in the layer plane -> planar Breps, outlines, areas and optional island Breps per branch; bead width from `machine_settings/` via `gcodelib.load_machine_properties` when not given). `gcodeline` here is a **thin re-export of `gcodelib.gcodeline`** — kept only because `ultimaker_standalone.py` still calls `pl.gcodeline`. Imports `curvelib`, `geometrylib`, `gcodelib`, `iolib`. | Yes |
 | `gcodelib.py` | The shared, machine-agnostic G-code module (rebuilt — see §4). Machine-profile abstraction (`load_machine_properties`, `is_within_build_volume` — supports both rectangular `x/y/z` and radial/delta `r/h` build volumes), `calculate_flow` (canonical formula), `gcodeline`/`travel_move`/`print_move`/`retract`/`unretract`, `purge_duplicate_points`/`purge_collinear_points`/`center_points_to_origin`, `curve_to_polyline_points`/`curve_to_points`, `build_header`, `save_gcode_file`, and a `GCodeLib` class wrapping the stateful per-run workflow (`get_part_dims`, `check_print`, `add_header`, `save`). Imports `geometrylib`, `iolib`. | Yes |
 | `kukalib.py` | `KukaKRL` class: KRL program assembly (`krl_header`; motions `ptp`, `ptp_pose` (Cartesian, S/T), `ptp_rel`, `lin`, `lin_rel` (#BASE/#TOOL, rotations), `circ`/`circ_rel` (CA), a `start_spline`/`spl`/`slin`/`scirc`/`end_spline` block; settings `set_velocity`, `set_acceleration`, `set_approximation`, `set_orientation_mode`, `set_ptp_velocity`/`set_ptp_acceleration`; `set_output`, `wait`, fold/comment helpers), tool/base/velocity validation (delegates to `iolib.validate_scalar`), safe filename truncation on write (`write_file`). Module functions `pose`/`poses`/`arc_poses` turn Rhino planes, points and arcs (duck-typed, ids via a lazy `rhinoscriptsyntax` import) into the `(X, Y, Z, A, B, C)` tuples the motions take; `abc_from_axes`/`axes_from_abc` are the KUKA ZYX angle maths. Imports `iolib`. | No (pure string assembly + file I/O; importable and tested headless with stand-in Rhino objects) |
 | `beadlib.py` | Printed-filament footprint from toolpath centrelines: `BeadOptions` (`bead_width`, `corner_style`, `end_cap`, `corner_blend`, `corner_bulge`, `corner_mitre`, `fuse_gap`, `union`, `tolerance`), the `CORNERS` registry with `register_corner` (`round`, `mitre`, `bevel`, `blend`, `bulge`), `sweep_constant`/`sweep_variable`, `fillet_polyline`, `densify`, `turn_angles`/`windowed_turn`, `footprint`, `islands` (regions enclosed by the bead), `close_gaps`, `rings`, `width_from_flow`. The footprint is a disc sweep of the whole polyline (shapely/GEOS buffer), never a two-sided offset. Imports `iolib` and shapely only. | No (tested headless in `tests/test_beadlib.py`) |
+| `sectionlib.py` | 2D thermal sections of printed walls for THERM: job files (`make_variant`, `save_variant`, `load_variants`, schema `rhino_pyworkshop.wall_toolpaths/1`), `group_layers` (by z), `parse_params`, settings (`DEFAULTS`, `resolve_settings` rejects unknown keys, `load_settings`, `write_settings_template`), `Frame` (wall frame from a base line or the principal axis), `build_section` (bead footprint -> `window_length` cut, cavities from `beadlib.islands`, shapes split so none has holes, exterior/interior boundary chains, metrics), `Section.world_rings`/`world_polylines`, `section_model`/`write_thmz` (fairyfly-therm, own temp dir per export), `write_svg`, `process_variant`/`run_batch`, `demo_variants` (synthetic straight walls approximating `thermal_patterns.py` A/D). | No (tested headless in `tests/test_sectionlib.py`) |
 | `srflib.py` | Image/surface sampling and pattern generation: `sample_surface_color`, `closest_srf`, `remap_rgb_channels`, `evaluate_parameter` (fixed/image/gradient sourcing — see §5 for a **known gap**), `get_division_parameters`, `build_alternating_polylines`, `generate_pattern_stack`, `build_gradient_pattern`/`build_stack_pattern` (share a private `_gradient_factor` helper). Imports `geometrylib`, `iolib`. | Yes |
 
 `libs/__init__.py` only re-exports `iolib`'s public names (CSV/XLSX + validation) —
@@ -228,7 +236,12 @@ of `iolib`'s public surface, not a functional package boundary.
   corner_mitre, fuse_gap, union, tolerance, plane, machine`, outputs `surfaces,
   outlines, areas, islands, info`. Islands are computed only when the component has
   an output named `islands`. `curve` must be set to List Access; the script warns
-  otherwise).
+  otherwise), `thermal_section.py` (GH component and CLI over `sectionlib`; GH inputs
+  `curve, wall_line, layer, variant_id, variant_params, settings_file, bead_width,
+  corner_style, end_cap, corner_blend, corner_bulge, corner_mitre, fuse_gap, tolerance,
+  window_length, window_start, exterior_side, cavity_fill, folder, write_thmz,
+  write_job`, outputs `concrete, cavities, exterior, interior, window, metrics,
+  thmz_file, job_file, info`).
 
 ### 3.3 `machine_settings/`
 
@@ -538,3 +551,33 @@ install via `# r:`).
 - Headless-checked against stub Rhino modules (single curve, single width, .NET-like
   list, tuple, empty list, None items, GUID, Panel text for numbers and booleans).
   Needs a GH re-run of the component.
+
+### 2026-12-03 — thermal sections (GH + CLI)
+
+New (headless-verified; the GH side still needs a run in Grasshopper and the `.thmz`
+files a check in THERM):
+
+- `libs/sectionlib.py`: Rhino-free pipeline from toolpaths to THERM: bead footprint
+  (`beadlib`), `window_length` cut (1000 mm, centred unless `window_start`), cavities
+  from `beadlib.islands`, exterior/interior boundary chains (cut edges are left without
+  a boundary, so THERM makes them adiabatic), metrics, `.thmz` via fairyfly-therm, SVG,
+  batch runs. Job files (one JSON per wall variant, all layers, wall frame, parameters,
+  settings) carry the Rhino-generated toolpaths to the CLI.
+- Shapes are split by vertical lines through their holes before export: fairyfly's own
+  hole splitting dropped coverage on a section with 13 holes ("not a contiguous region")
+  and was slower (7.9 s vs 1.0 s for 8 sections). Use one line per `split` call:
+  shapely 2.0 (Rhino 8) cannot split a polygon by a MultiLineString.
+- `printlib`: `curves_to_xyz_paths`, `rings_to_breps`, `points_to_polylines` (Rhino
+  adapters, additive).
+- `scripts/thermal_section.py`: GH component (preview, `write_thmz`, `write_job`) and
+  CLI (`run`, `demo`, `settings`) in one file.
+- Checked: 15 tests on Python 3.9 / shapely 2.0.7 / fairyfly-therm 0.10.19 (what Rhino 8
+  installs) and Python 3.13 / shapely 2.2 / fairyfly-therm 0.10.31; same metrics, and the
+  `.thmz` geometry, boundaries and materials agree to fairyfly's 0.1 mm coordinate
+  rounding (one cut-line vertex per file can round differently). GH mode run against stub
+  Rhino modules on a 30 degree rotated wall: CLI metrics on the GH job file equal the GH
+  metrics.
+- Open: the wall frame assumes a straight wall within the window; the exterior side
+  follows `wall_line` (right-hand side = exterior, as in `thermal_patterns.py`). A window
+  whose cut line crosses a void that is open (e.g. at a wall end) is refused with a
+  message.

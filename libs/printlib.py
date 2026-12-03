@@ -383,3 +383,69 @@ def bead_footprint(curves, bead_width=None, corner_style="round", end_cap="round
         areas.append(a_branch)
         islands.append(i_branch)
     return surfaces, outlines, areas, islands, opt
+
+
+# ---------------------------------------------------------------------------
+# Rhino <-> point lists (for Rhino-free libraries such as sectionlib)
+# ---------------------------------------------------------------------------
+
+def curves_to_xyz_paths(curves, tolerance=0.1):
+    """
+    Toolpath curves (GUIDs or Rhino.Geometry.Curve, one or many) -> point lists.
+
+    Polylines keep their exact vertices; other curves are discretised within
+    `tolerance`. Returns [(points, closed)] with points as (x, y, z) world
+    coordinates, ready for sectionlib.group_layers / beadlib.
+    """
+    paths = []
+    for i, c in enumerate(io.as_list(curves)):
+        if c is None:
+            continue
+        crv = rs.coercecurve(c, -1, True)
+        ok, pl = crv.TryGetPolyline()
+        if not ok:
+            ok, pl = crv.ToPolyline(tolerance, 0.1, 0.0, 0.0).TryGetPolyline()
+            if not ok:
+                raise io.ValidationError("curves_to_xyz_paths: could not discretise curve {}.".format(i))
+        paths.append(([(p.X, p.Y, p.Z) for p in pl], crv.IsClosed))
+    return paths
+
+
+def rings_to_breps(rings, z=0.0, tolerance=None, component=None):
+    """
+    Planar Breps from [(outer, holes)] rings of (x, y) points at height z
+    (e.g. sectionlib.Section.world_rings). One Brep per ring set, holes cut.
+    """
+    import Rhino
+    import Rhino.Geometry as rg
+    import System
+
+    if tolerance is None:
+        doc = Rhino.RhinoDoc.ActiveDoc
+        tolerance = doc.ModelAbsoluteTolerance if doc else 0.001
+    breps = []
+    for outer, holes in rings:
+        loops = System.Collections.Generic.List[rg.Curve]()
+        for ring in [outer] + list(holes):
+            loops.Add(points_to_polylines([list(ring) + [ring[0]]], z)[0])
+        made = rg.Brep.CreatePlanarBreps(loops, tolerance)
+        if not made:
+            io.report_issue("rings_to_breps: a region could not be turned into a planar surface.",
+                            "warning", component)
+            continue
+        breps.extend(list(made))
+    return breps
+
+
+def points_to_polylines(lines, z=0.0):
+    """PolylineCurves from lists of (x, y) or (x, y, z) points (z used when missing)."""
+    import Rhino.Geometry as rg
+    import System
+
+    out = []
+    for line in lines:
+        pts = System.Collections.Generic.List[rg.Point3d]()
+        for p in line:
+            pts.Add(rg.Point3d(p[0], p[1], p[2] if len(p) > 2 else z))
+        out.append(rg.PolylineCurve(pts))
+    return out

@@ -15,6 +15,11 @@ surface-driven parameter control, and machine-code export for desktop FFF printe
 - Optional: `shapely >= 2.0` for the bead footprint tools (`libs/beadlib.py`,
   `printlib.bead_footprint`, `scripts/bead_footprint.py`). The script installs it in
   Rhino through its `# r: shapely>=2.0` line; nothing else in the repo needs it.
+- Optional: `fairyfly-therm` (plus `shapely`) for the thermal section tools
+  (`libs/sectionlib.py`, `scripts/thermal_section.py`), to write THERM 8 `.thmz`
+  files. The script installs both in Rhino through its `# r:` line; from the command
+  line, `pip install shapely fairyfly-therm`. Running THERM itself needs THERM 8.1
+  and its redistributable libraries (Windows).
 
 ## Repository layout
 
@@ -54,12 +59,14 @@ module is reloaded; `scripts/kuka.py` even checks for a stale `kukalib` and tell
 | `srflib.py` | Image sampling on surfaces (`sample_surface_color`, cached bitmaps), RGB remapping, gradient profiles (`GRADIENT_MODES`) and alternating zig-zag pattern stacks. | Yes |
 | `printlib.py` | Print-path preparation: centring on the build plate, levelling to Z=0, uniform Brep slicing, pattern-based curve stacking, material estimation, bead footprint surfaces (`bead_footprint`, Rhino side of `beadlib`). | Yes |
 | `beadlib.py` | Printed-filament footprint from toolpath centrelines: robust disc sweep (no self-intersecting offsets, no corner artefacts), corner types `round`/`mitre`/`bevel`/`blend`/`bulge` in an extensible registry, end caps, bead fusing, islands (regions enclosed by the bead), width from flow. Needs `shapely`. | No |
+| `sectionlib.py` | 2D thermal sections of printed walls: toolpath job files (exchange format between GH and the CLI), settings, wall frame, bead footprint -> 1 m window cut -> concrete and cavity shapes, exterior/interior boundaries and metrics, `.thmz` export through fairyfly-therm, SVG previews, batch runs, synthetic demo walls. Needs `shapely`; `fairyfly-therm` for `.thmz`. | No |
 | `gcodelib.py` | Machine profiles (cartesian and delta build volumes), the canonical flow formula, G-code line/header/file helpers and the stateful `GCodeLib` class. | Yes |
 | `kukalib.py` | `KukaKRL`: KRL program assembly with header, PTP/LIN/LIN_REL moves, outputs, waits, local subprograms and declarations, speed safety caps and safe file writing. | No |
 
 The libraries form a DAG: `iolib` <- `geometrylib` <- `curvelib`, `srflib`, `gcodelib`
-<- `printlib`; `kukalib` and `beadlib` only depend on `iolib`, and `printlib` imports
-`beadlib` inside `bead_footprint` only. Keep it that way.
+<- `printlib`; `kukalib` and `beadlib` only depend on `iolib`, `sectionlib` on `beadlib`
+and `iolib`, and `printlib` imports `beadlib` inside `bead_footprint` only. Keep it
+that way.
 
 ## Scripts (`scripts/`)
 
@@ -94,6 +101,32 @@ The libraries form a DAG: `iolib` <- `geometrylib` <- `curvelib`, `srflib`, `gco
 | `img_projection.py` | Displaces points along a surface normal by the luminance of a projected image. |
 | `filament_mesh.py` | Sweeps a rounded-rectangle section along a curve into a mesh (filament preview). |
 | `bead_footprint.py` | Planar surfaces of the printed filament for the toolpath curves of one layer (`curve`), with corner types (`corner_style`, `corner_blend`, `corner_bulge`, `corner_mitre`), end caps, bead fusing, the bead width optionally read from a machine profile (`machine`), and an optional `islands` output with the regions enclosed by the bead. |
+| `thermal_section.py` | 2D thermal sections of printed walls, for THERM. As a GH component: previews the 1 m section of one layer of the `thermal_patterns.py` toolpaths and writes `.thmz` files and job files. From the command line: batch runs of job files, a synthetic demo and a settings template. See "Thermal sections" below. |
+
+## Thermal sections (GH and command line)
+
+`scripts/thermal_section.py` is one file used in two ways, with all geometry after the
+toolpaths in `libs/sectionlib.py`, so both give identical sections and `.thmz` files.
+
+1. In Grasshopper, connect the layer curves of `thermal_patterns.py` (outputs `a`-`d`)
+   to `curve`, and its `input_crv` to `wall_line` (sets the wall direction; the exterior
+   is on its right-hand side). The component previews the cut section of `layer` and,
+   when asked, writes `<variant_id>_Lxx.thmz` (+ `.svg`) to open in THERM and
+   `jobs/<variant_id>.json` with the toolpaths of all layers for batch runs. This is the
+   step that needs Rhino: pattern generation stays in `thermal_patterns.py`.
+2. From the command line, without Rhino:
+
+```bash
+python scripts/thermal_section.py run therm_out/jobs -o batch --layers all -j 4
+python scripts/thermal_section.py run therm_out/jobs -o batch_air -c settings.json --set cavity_fill=air
+python scripts/thermal_section.py settings -o settings.json   # editable settings template
+python scripts/thermal_section.py demo -o demo                # synthetic walls -> sample .thmz
+```
+
+`run` writes one `.thmz` and `.svg` per section plus `summary.csv` (areas, cavities,
+printed mass per m2, bridge width at the mid-plane, generator parameters).
+Settings precedence: `sectionlib.DEFAULTS` < settings stored in the job file < `-c` file
+< `--layers`/`--set`. Material and boundary values in the defaults are placeholders.
 
 ## Machine settings
 
@@ -119,10 +152,11 @@ committing:
 python -m py_compile libs/*.py scripts/*.py
 ```
 
-`libs/beadlib.py` has a headless test file (needs shapely):
+`libs/beadlib.py` and `libs/sectionlib.py` have headless test files (need shapely):
 
 ```bash
 python tests/test_beadlib.py
+python tests/test_sectionlib.py   # .thmz tests need fairyfly-therm, skipped otherwise
 ```
 
 Pure logic (`iolib`, `kukalib`, `gcodelib.calculate_flow`, `srflib` gradients, ...) can be
