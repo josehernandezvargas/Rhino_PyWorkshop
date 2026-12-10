@@ -205,6 +205,10 @@ of `iolib`'s public surface, not a functional package boundary.
   `gcodelib`), `ultimaker_speeds.py` (velocity-list variant, also rebuilt),
   `wasp_delta.py` (delta/radial printer, uses the `GCodeLib` class), `generic_gcode.py`
   (minimal machine-agnostic exporter, deliberately has no header/temps/retraction).
+  `duet3d_delta.py` (Duet3D delta, RepRapFirmware: `single`, `double` (T0/T1 stacking)
+  and `mixing` (per-point `M567` ratios, E0 mixing screw fixed at 1) modes; replaces the
+  legacy DeltaGcode_single/double GH components; its "PROMOTE TO LIBS" section lists
+  helpers meant to move into `libs/`).
   `ultimaker_standalone.py` and `ultimaker_contained.py` are **deliberately excluded**
   from the shared-module consolidation — see §4 and §6.1. Do not "clean up" these two
   without explicit instruction.
@@ -232,9 +236,10 @@ of `iolib`'s public surface, not a functional package boundary.
 
 ### 3.3 `machine_settings/`
 
-Two JSON profiles today: `ultimaker2.json` (`type: cartesian`, `build_volume: {x,y,z}`,
-`nozzle_diameter`, `gcode_flavour: UltiGCode`) and `wasp.json` (`type: delta`,
-`build_volume: {r,h}`, same flavour). `gcodelib.load_machine_properties(machine_id)`
+Three JSON profiles today: `ultimaker2.json` (`type: cartesian`, `build_volume: {x,y,z}`,
+`nozzle_diameter`, `gcode_flavour: UltiGCode`), `wasp.json` (`type: delta`,
+`build_volume: {r,h}`, same flavour) and `duet3d_delta.json` (`type: delta`, r 215,
+h 700, `gcode_flavour: RepRapFirmware`, no `nozzle_diameter`: nozzles are swapped). `gcodelib.load_machine_properties(machine_id)`
 resolves a bare id (e.g. `"ultimaker2"`) against this folder; pass a full `.json` path
 instead if you need a profile outside this folder. No material-property JSON files
 exist yet (referenced by `kuka.py`'s `estimate_material_requirements` as a
@@ -538,3 +543,22 @@ install via `# r:`).
 - Headless-checked against stub Rhino modules (single curve, single width, .NET-like
   list, tuple, empty list, None items, GUID, Panel text for numbers and booleans).
   Needs a GH re-run of the component.
+
+### 2026-12-10 — Duet3D delta exporter
+
+- New `scripts/duet3d_delta.py` and `machine_settings/duet3d_delta.json`, from the legacy
+  DeltaGcode_single.py / DeltaGcode_double.py (IronPython GH components, not in the repo).
+  Modes `single` / `double` / `mixing`. Mixing: `mixing_value` v per point (or one, or one
+  per curve) -> `M567 P<mix_tool> E1:(1-v):v`, written only when the value rounded to
+  `mix_step` changes. RRF multiplies E by each ratio (no normalisation, sum 2 here) and
+  `G10`/`G11` act on every drive of the tool (docs.duet3d.com G-code dictionary).
+  `M568 S1` (mixing on) is obsolete since RRF 1.19, do not emit it.
+- Legacy quirks kept per mode in `MODE_DEFAULTS` (flow divisor 10 vs 1, double adds
+  `height` to Z, base layers = first 9 curves). Legacy bugs fixed: the `0 > z > 700`
+  check never fired (now `gcodelib.is_within_build_volume`); `baselayer` was undefined in
+  single mode (crashed on two curves at the same Z); the loop-closing branch
+  `index == len(points)` never ran (closed curves now end on their start point);
+  layer comments lagged one curve; `M92` ("reset position") removed, it sets steps/mm.
+- Headless-checked with stub `rhinoscriptsyntax` (all modes, per-point/per-curve/single
+  mixing values, cleaning, out-of-volume report, file save). Needs a GH run and a dry run
+  on the printer.

@@ -1,0 +1,9 @@
+{
+    "machine_name": "Duet3D Delta",
+    "gcode_flavour": "RepRapFirmware",
+    "type": "delta",
+    "build_volume": {
+        "r": 215,
+        "h": 700
+    }
+}
