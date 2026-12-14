@@ -93,6 +93,7 @@ The libraries form a DAG: `iolib` <- `geometrylib` <- `curvelib`, `srflib`, `gco
 | `adaptive_slicing.py` | Computes adaptive layer heights from the overhang angle of a Brep. |
 | `img_projection.py` | Displaces points along a surface normal by the luminance of a projected image. |
 | `filament_mesh.py` | Sweeps a rounded-rectangle section along a curve into a mesh (filament preview). |
+| `filament_mesh_mixing.py` | `filament_mesh.py` plus vertex colours from a per-point mixing value 0..1 (0 = E1, 1 = E2), blended through customisable gradient colours. |
 | `bead_footprint.py` | Planar surfaces of the printed filament for the toolpath curves of one layer (`curve`), with corner types (`corner_style`, `corner_blend`, `corner_bulge`, `corner_mitre`), end caps, bead fusing, the bead width optionally read from a machine profile (`machine`), and an optional `islands` output with the regions enclosed by the bead. |
 
 ## Machine settings

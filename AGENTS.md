@@ -226,7 +226,9 @@ of `iolib`'s public surface, not a functional package boundary.
   substantial duplicated logic (parameter-evaluation dispatch, wall-opening geometry,
   curve-stacking, brep-slicing) that has **not yet** been elevated into `libs/` — see
   §6.2.
-- **Geometry/utility**: `spiraliser.py`, `filament_mesh.py`, `adaptive_slicing.py`,
+- **Geometry/utility**: `spiraliser.py`, `filament_mesh.py`, `filament_mesh_mixing.py`
+  (filament_mesh plus vertex colours from a per-point `mixing_value`, same 0 = E1 /
+  1 = E2 convention as `duet3d_delta.py`), `adaptive_slicing.py`,
   `img_projection.py`, `bead_footprint.py` (thin script over `printlib.bead_footprint`;
   inputs `curve, bead_width, corner_style, end_cap, corner_blend, corner_bulge,
   corner_mitre, fuse_gap, union, tolerance, plane, machine`, outputs `surfaces,
@@ -562,3 +564,16 @@ install via `# r:`).
 - Headless-checked with stub `rhinoscriptsyntax` (all modes, per-point/per-curve/single
   mixing values, cleaning, out-of-volume report, file save). Needs a GH run and a dry run
   on the printer.
+
+### 2026-12-14 — filament mesh mixing colours
+
+- New `scripts/filament_mesh_mixing.py` (`filament_mesh.py` untouched): same sweep plus
+  vertex colours from `mixing_value` (list, 0..1, 0 = 100 % E1, 1 = 100 % E2 as in
+  `duet3d_delta.py`). Values match polyline vertices when the counts agree (a closed
+  polyline may omit the repeated end vertex), else are spread evenly along the curve
+  (remark when the curve is a polyline); linear blend between points, clamped to 0..1.
+  Gradient: `colour_0`, optional `colour_mid` stops (evenly spaced), `colour_1`. Caps take
+  their end section's colour. Extra output `mix` = value per sweep section.
+- Headless-checked with stub Rhino modules (value mapping, clamping, gradient, colour
+  parsing, one colour per mesh vertex incl. caps). Needs a GH run: vertex colours after
+  `Mesh.Append`/`Compact`, and colour inputs arriving as `System.Drawing.Color`.
