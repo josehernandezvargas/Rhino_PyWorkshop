@@ -186,14 +186,14 @@ unless specifically asked to.
 
 | File | Role | Rhino-dependent? |
 |---|---|---|
-| `iolib.py` | CSV/XLSX read/write **and** shared input validation (`ValidationError`, `report_issue`, `is_number`, `as_list`, `to_float`, `to_bool`, `require_list`/`require_nonempty_list`, `validate_scalar`, `validate_type`). The only pure-CPython file. | No |
+| `iolib.py` | CSV/XLSX read/write **and** shared input validation (`ValidationError`, `report_issue`, `is_number`, `as_list`, `to_float`, `to_bool`, `to_colour`, `require_list`/`require_nonempty_list`, `validate_scalar`, `validate_type`). The only pure-CPython file. | No |
 | `geometrylib.py` | Interpolation (`lerp`, `lerp_bias`, `invlerp`, `remap`, `lerppts`), clamping (`minmaxcap`/`minmaxcaplist`), `bbox_bounds`, angle math (`shortestangle`, `absoluteangle`, `plane_to_abc`), `timestamp`, `normalize_pattern`, `flattenlist`, and `validate_input` (thin wrapper over `iolib.validate_type`). Leaf module — no other `libs/` dependency besides `iolib`. | Yes |
 | `curvelib.py` | Curve construction/measurement helpers: `centercrv`/`centercrv_dir`, `divide_crv_equal`, `bboxplanedomain`, `curveselfintersection`/`curveselfintersection2`, `sort_curves_z`, `spiralise`, `rounded_rectangle`, `offset_crv_both_sides`, etc. Imports `geometrylib`, `iolib`. | Yes |
 | `printlib.py` | Print-path prep: `centerobject`, `leveltoplatform`, `selfclosestpt2`, `slice_brep_uniform` (older `rs.AddSrfContourCrvs`-based slicer, currently unused by any script), `stack_curves_by_pattern`, `materialestimation` (FFF/3DCP volume-from-length estimate), `bead_footprint` (Rhino adapter for `beadlib`: curves/GUIDs in the layer plane -> planar Breps, outlines, areas and optional island Breps per branch; bead width from `machine_settings/` via `gcodelib.load_machine_properties` when not given). `gcodeline` here is a **thin re-export of `gcodelib.gcodeline`** — kept only because `ultimaker_standalone.py` still calls `pl.gcodeline`. Imports `curvelib`, `geometrylib`, `gcodelib`, `iolib`. | Yes |
 | `gcodelib.py` | The shared, machine-agnostic G-code module (rebuilt — see §4). Machine-profile abstraction (`load_machine_properties`, `is_within_build_volume` — supports both rectangular `x/y/z` and radial/delta `r/h` build volumes), `calculate_flow` (canonical formula), `gcodeline`/`travel_move`/`print_move`/`retract`/`unretract`, `purge_duplicate_points`/`purge_collinear_points`/`center_points_to_origin`, `curve_to_polyline_points`/`curve_to_points`, `build_header`, `save_gcode_file`, and a `GCodeLib` class wrapping the stateful per-run workflow (`get_part_dims`, `check_print`, `add_header`, `save`). Imports `geometrylib`, `iolib`. | Yes |
 | `kukalib.py` | `KukaKRL` class: KRL program assembly (`krl_header`; motions `ptp`, `ptp_pose` (Cartesian, S/T), `ptp_rel`, `lin`, `lin_rel` (#BASE/#TOOL, rotations), `circ`/`circ_rel` (CA), a `start_spline`/`spl`/`slin`/`scirc`/`end_spline` block; settings `set_velocity`, `set_acceleration`, `set_approximation`, `set_orientation_mode`, `set_ptp_velocity`/`set_ptp_acceleration`; `set_output`, `wait`, fold/comment helpers), tool/base/velocity validation (delegates to `iolib.validate_scalar`), safe filename truncation on write (`write_file`). Module functions `pose`/`poses`/`arc_poses` turn Rhino planes, points and arcs (duck-typed, ids via a lazy `rhinoscriptsyntax` import) into the `(X, Y, Z, A, B, C)` tuples the motions take; `abc_from_axes`/`axes_from_abc` are the KUKA ZYX angle maths. Imports `iolib`. | No (pure string assembly + file I/O; importable and tested headless with stand-in Rhino objects) |
 | `beadlib.py` | Printed-filament footprint from toolpath centrelines: `BeadOptions` (`bead_width`, `corner_style`, `end_cap`, `corner_blend`, `corner_bulge`, `corner_mitre`, `fuse_gap`, `union`, `tolerance`), the `CORNERS` registry with `register_corner` (`round`, `mitre`, `bevel`, `blend`, `bulge`), `sweep_constant`/`sweep_variable`, `fillet_polyline`, `densify`, `turn_angles`/`windowed_turn`, `footprint`, `islands` (regions enclosed by the bead), `close_gaps`, `rings`, `width_from_flow`. The footprint is a disc sweep of the whole polyline (shapely/GEOS buffer), never a two-sided offset. Imports `iolib` and shapely only. | No (tested headless in `tests/test_beadlib.py`) |
-| `srflib.py` | Image/surface sampling and pattern generation: `sample_surface_color`, `closest_srf`, `remap_rgb_channels`, `evaluate_parameter` (fixed/image/gradient sourcing — see §5 for a **known gap**), `get_division_parameters`, `build_alternating_polylines`, `generate_pattern_stack`, `build_gradient_pattern`/`build_stack_pattern` (share a private `_gradient_factor` helper). Imports `geometrylib`, `iolib`. | Yes |
+| `srflib.py` | Image/surface sampling and pattern generation: `sample_surface_color`, `closest_srf`, `remap_rgb_channels`, `evaluate_parameter` (fixed/image/gradient sourcing — see §5 for a **known gap**), `get_division_parameters`, `build_alternating_polylines`, `generate_pattern_stack`, `build_gradient_pattern`/`build_stack_pattern` (share a private `_gradient_factor` helper), colour gradients `gradient_colour`/`argb_to_color` (ARGB tuples from `iolib.to_colour`). Imports `geometrylib`, `iolib`. | Yes |
 
 `libs/__init__.py` only re-exports `iolib`'s public names (CSV/XLSX + validation) —
 it is **not** used as an import path by any script (see §2.3); treat it as documentation
@@ -226,9 +226,9 @@ of `iolib`'s public surface, not a functional package boundary.
   substantial duplicated logic (parameter-evaluation dispatch, wall-opening geometry,
   curve-stacking, brep-slicing) that has **not yet** been elevated into `libs/` — see
   §6.2.
-- **Geometry/utility**: `spiraliser.py`, `filament_mesh.py`, `filament_mesh_mixing.py`
-  (filament_mesh plus vertex colours from a per-point `mixing_value`, same 0 = E1 /
-  1 = E2 convention as `duet3d_delta.py`), `adaptive_slicing.py`,
+- **Geometry/utility**: `spiraliser.py`, `filament_mesh.py` (optional
+  vertex colours from a per-point `mixing_value`, same 0 = E1 / 1 = E2 convention as
+  `duet3d_delta.py`), `adaptive_slicing.py`,
   `img_projection.py`, `bead_footprint.py` (thin script over `printlib.bead_footprint`;
   inputs `curve, bead_width, corner_style, end_cap, corner_blend, corner_bulge,
   corner_mitre, fuse_gap, union, tolerance, plane, machine`, outputs `surfaces,
@@ -567,15 +567,16 @@ install via `# r:`).
 
 ### 2026-12-14 — filament mesh mixing colours
 
-- New `scripts/filament_mesh_mixing.py` (`filament_mesh.py` untouched): same sweep plus
-  vertex colours from `mixing_value` (list, 0..1, 0 = 100 % E1, 1 = 100 % E2 as in
-  `duet3d_delta.py`). Values match polyline vertices when the counts agree (a closed
-  polyline may omit the repeated end vertex), else are spread evenly along the curve
-  (remark when the curve is a polyline); linear blend between points, clamped to 0..1.
-  Gradient: `colour_0`, optional `colour_mid` stops (evenly spaced), `colour_1`. Caps take
-  their end section's colour. Extra output `mix` = value per sweep section.
-  Uses `curvelib.rounded_rectangle`/`divide_crv_equal` and `geometrylib.lerp`/`minmaxcap`;
-  its PROMOTE TO LIBS section marks the colour/value helpers for `srflib`/`curvelib`.
-- Headless-checked with stub Rhino modules (value mapping, clamping, gradient, colour
-  parsing, one colour per mesh vertex incl. caps). Needs a GH run: vertex colours after
-  `Mesh.Append`/`Compact`, and colour inputs arriving as `System.Drawing.Color`.
+- `scripts/filament_mesh.py`: optional `mixing_value` (list, 0..1, 0 = 100 % E1, 1 = 100 % E2
+  as in `duet3d_delta.py`), `colour_0`, `colour_1`. Not connected: same mesh as before, no
+  colours; sweep code unchanged. Values sit on polyline vertices when the counts agree (a
+  closed polyline may omit the repeated end vertex), else are spread evenly along the curve
+  (remark); linear blend, clamped. Caps take their end section's colour. The mixing helpers
+  (`_opt`, `polyline_vertex_lengths`, `value_positions`, `value_at`, `frame_lengths`) are
+  local, marked "PROMOTE TO LIBS (to evaluate)".
+- `iolib.to_colour(name, value)`: GH/System.Drawing colours, 3/4 numbers (0..255 ints or
+  0..1 floats), "r,g,b"/"a,r,g,b", "#rrggbb"/"#aarrggbb", packed ints, colour names (via
+  System.Drawing only inside Rhino) -> (A, R, G, B); tests in `tests/test_iolib_colour.py`.
+- `srflib.gradient_colour(stops, t)` and `argb_to_color(argb)`.
+- Headless-checked with stub Rhino modules. Needs a GH run: vertex colours after
+  `Mesh.Append`/`Compact`, colour inputs as GH colours.
