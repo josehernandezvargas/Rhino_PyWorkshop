@@ -48,12 +48,13 @@ __author__ = "jose hernandez vargas"
 __version__ = "2026-12-14"
 
 import bisect
-import math
 
 import Rhino.Geometry as rg
 import rhinoscriptsyntax as rs
 import System.Drawing as sd
 
+import curvelib as cl
+import geometrylib as gl
 import iolib as io
 
 # GH Python inputs:
@@ -129,66 +130,10 @@ class MeshLoft:
 
 # --------------------- Sweep Functions ---------------------
 
-def create_rounded_rectangle(width, height, subdivs):
-    """
-    Port of the rhinoscriptsyntax rounded_rectangle: uses only RhinoCommon.
-    subdivisions: number of segments per corner fillet.
-    If subdivisions == 0, returns a sharp rectangle.
-    Returns: rg.Polyline
-    """
-    if subdivs < 0:
-        raise ValueError("subdivs cannot be negative")
-    sub = int(subdivs)
-    half_w = width * 0.5
-    half_h = height * 0.5
-    pts = []
-    # sharp rectangle
-    if sub == 0:
-        rect = [
-            rg.Point3d( half_w,  half_h, 0),
-            rg.Point3d(-half_w,  half_h, 0),
-            rg.Point3d(-half_w, -half_h, 0),
-            rg.Point3d( half_w, -half_h, 0),
-        ]
-        pts.extend(rect)
-        pts.append(pts[0])
-        return rg.Polyline(pts)
-    # fillet radius = half height
-    radius = half_h
-    # compute corner centers offset by radius
-    centers = [
-        ( half_w - radius,  half_h - radius, 0),  # top right
-        (-half_w + radius,  half_h - radius, 0),  # top left
-        (-half_w + radius, -half_h + radius, 0),  # bottom left
-        ( half_w - radius, -half_h + radius, 0),  # bottom right
-    ]
-    # arc angles in radians
-    arc_bases = [
-        (0,   math.pi/2),    # top right
-        (math.pi/2, math.pi), # top left
-        (math.pi, 3*math.pi/2),# bottom left
-        (3*math.pi/2, 2*math.pi) # bottom right
-    ]
-    # sample each corner arc
-    for idx in range(4):
-        cx, cy, cz = centers[idx]
-        a_start, a_end = arc_bases[idx]
-        for j in range(sub + 1):
-            t = j / float(sub)
-            ang = (1 - t) * a_start + t * a_end
-            x = cx + radius * math.cos(ang)
-            y = cy + radius * math.sin(ang)
-            pts.append(rg.Point3d(x, y, cz))
-    pts.append(pts[0])
-    return rg.Polyline(pts)
-
-
 def sample_frames(crv, tol):
-    """Divide curve by length/tolerance and return list of perpendicular frames
+    """Divide curve at about tol spacing (curvelib.divide_crv_equal) and return list of perpendicular frames
     and the curve length at each frame."""
-    length = crv.GetLength()
-    count = max(int(round(length / tol)), 1)
-    points = rs.DivideCurve(crv, count)
+    points = cl.divide_crv_equal(crv, tol)
     t0 = crv.Domain.T0
     frames = []
     lengths = []
@@ -199,6 +144,8 @@ def sample_frames(crv, tol):
         lengths.append(crv.GetLength(rg.Interval(t0, param)) if param > t0 else 0.0)
     return frames, lengths
 
+# --------------------- PROMOTE TO LIBS ---------------------
+# General helpers written for this script; suggested destination in brackets.
 # --------------------- Colour Functions (no Rhino calls) ---------------------
 
 def parse_colour(value, default):
@@ -206,7 +153,7 @@ def parse_colour(value, default):
 
     Accepts a System.Drawing.Color (anything with R, G, B), a tuple/list of
     3 (RGB) or 4 (ARGB) numbers, text "r,g,b", "a,r,g,b", "#rrggbb" or a
-    colour name. None or "" -> default.
+    colour name. None or "" -> default. [srflib]
     """
     if value is None or value == "":
         return tuple(default)
@@ -234,15 +181,15 @@ def parse_colour(value, default):
 
 
 def gradient_colour(stops, t):
-    """Colour at t (0..1) on evenly spaced ARGB stops, blended linearly."""
-    t = max(0.0, min(1.0, float(t)))
+    """Colour at t (0..1) on evenly spaced ARGB stops, blended linearly. [srflib]"""
+    t = gl.minmaxcap(0.0, 1.0, float(t))
     if len(stops) == 1:
         return tuple(stops[0])
     pos = t * (len(stops) - 1)
     i = min(int(pos), len(stops) - 2)
     f = pos - i
     a, b = stops[i], stops[i + 1]
-    return tuple(int(round(ca + (cb - ca) * f)) for ca, cb in zip(a, b))
+    return tuple(int(round(gl.lerp(ca, cb, f))) for ca, cb in zip(a, b))
 
 
 def value_positions(n_values, total_length, vertex_lengths=None, closed_crv=False):
@@ -250,7 +197,7 @@ def value_positions(n_values, total_length, vertex_lengths=None, closed_crv=Fals
 
     vertex_lengths: cumulative lengths of the polyline vertices when the curve
     is a polyline, else None. Returns (positions, matched) where matched is
-    True when the values were matched to the vertices.
+    True when the values were matched to the vertices. [curvelib]
     """
     if vertex_lengths:
         if n_values == len(vertex_lengths):
@@ -265,7 +212,7 @@ def value_positions(n_values, total_length, vertex_lengths=None, closed_crv=Fals
 
 
 def value_at(positions, values, length):
-    """Mixing value at a curve length, linear between neighbouring points."""
+    """Mixing value at a curve length, linear between neighbouring points. [geometrylib]"""
     if len(values) == 1 or length <= positions[0]:
         return values[0]
     if length >= positions[-1]:
@@ -275,11 +222,11 @@ def value_at(positions, values, length):
     if span <= 0:
         return values[i + 1]
     f = (length - positions[i]) / span
-    return values[i] + (values[i + 1] - values[i]) * f
+    return gl.lerp(values[i], values[i + 1], f)
 
 
 def polyline_vertex_lengths(crv):
-    """Cumulative vertex lengths when crv is a polyline, else None."""
+    """Cumulative vertex lengths when crv is a polyline, else None. [curvelib]"""
     ok, pline = crv.TryGetPolyline()
     if not ok:
         return None
@@ -291,7 +238,8 @@ def polyline_vertex_lengths(crv):
 # --------------------- Inputs ---------------------
 
 def _opt(var, default):
-    """Value of an optional GH input, default when missing or not connected."""
+    """Value of an optional GH input, default when missing or not connected.
+    Same helper as duet3d_delta._opt. [iolib]"""
     value = globals().get(var)
     return default if value is None or value == "" else value
 
@@ -302,7 +250,7 @@ def read_mixing_values():
     if any(v < 0 or v > 1 for v in values):
         io.report_issue("mixing_value outside 0..1 was clamped.",
                         level="warning", component=COMPONENT)
-    return [max(0.0, min(1.0, v)) for v in values]
+    return [gl.minmaxcap(0.0, 1.0, v) for v in values]
 
 
 def read_stops():
@@ -319,7 +267,7 @@ def main():
     if not crv:
         raise ValueError("Invalid curve input")
     fillet_count = int(subdivs)
-    profile = create_rounded_rectangle(width, height, fillet_count)
+    _, profile = rs.coercecurve(cl.rounded_rectangle(width, height, fillet_count)).TryGetPolyline()
     frames, frame_lengths = sample_frames(crv, section_tolerance)
     # orient sections
     sections = []

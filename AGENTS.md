@@ -574,6 +574,8 @@ install via `# r:`).
   (remark when the curve is a polyline); linear blend between points, clamped to 0..1.
   Gradient: `colour_0`, optional `colour_mid` stops (evenly spaced), `colour_1`. Caps take
   their end section's colour. Extra output `mix` = value per sweep section.
+  Uses `curvelib.rounded_rectangle`/`divide_crv_equal` and `geometrylib.lerp`/`minmaxcap`;
+  its PROMOTE TO LIBS section marks the colour/value helpers for `srflib`/`curvelib`.
 - Headless-checked with stub Rhino modules (value mapping, clamping, gradient, colour
   parsing, one colour per mesh vertex incl. caps). Needs a GH run: vertex colours after
   `Mesh.Append`/`Compact`, and colour inputs arriving as `System.Drawing.Color`.
