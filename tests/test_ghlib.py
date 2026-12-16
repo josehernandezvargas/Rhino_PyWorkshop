@@ -200,7 +200,7 @@ class Component:
     def __init__(self, inputs, outputs):
         self.Params = Params(inputs, outputs)
         self.Message = ''
-        self.Name = 'Repo Script'
+        self.Name = self.NickName = 'Repo Script'
         self.InstanceGuid = 'guid-1'
         self.doc = Doc()
         self.messages = []
