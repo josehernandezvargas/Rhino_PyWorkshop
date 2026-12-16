@@ -212,6 +212,70 @@ def to_bool(name: str, value: Any) -> bool:
     raise ValidationError("{} must be true or false (got {!r}).".format(name, value))
 
 
+def to_colour(name: str, value: Any) -> tuple:
+    """Colour in any common GH or numeric format -> (A, R, G, B) ints 0..255.
+
+    Accepted:
+      - a GH / System.Drawing colour (anything with R, G, B and optionally A);
+      - 3 (R, G, B) or 4 (A, R, G, B) numbers as a list or tuple: ints 0..255,
+        or floats 0..1 when every number is a float of at most 1;
+      - text "r,g,b" / "a,r,g,b" (same rules; numbers with a '.' are floats),
+        "#rrggbb" / "#aarrggbb", or a colour name ("red"), looked up through
+        System.Drawing when it is available (inside Rhino);
+      - a packed integer: 0..0xFFFFFF is RGB (alpha 255), anything else is
+        ARGB as System.Drawing.Color.ToArgb() gives it (may be negative).
+    Anything else raises ValidationError.
+    """
+    if value is None or isinstance(value, bool):
+        raise ValidationError("{} must be a colour (got {!r}).".format(name, value))
+    if all(hasattr(value, ch) for ch in ("R", "G", "B")):
+        return (int(getattr(value, "A", 255)), int(value.R), int(value.G), int(value.B))
+    if isinstance(value, int):
+        packed = value & 0xFFFFFFFF
+        if 0 <= value <= 0xFFFFFF:
+            packed |= 0xFF000000
+        return tuple((packed >> shift) & 0xFF for shift in (24, 16, 8, 0))
+    if isinstance(value, str):
+        text = value.strip()
+        if text.startswith("#"):
+            digits = text[1:]
+            try:
+                raw = [int(digits[i:i + 2], 16) for i in range(0, len(digits), 2)]
+            except ValueError:
+                raw = []
+            if len(digits) in (6, 8) and raw:
+                return tuple(raw) if len(raw) == 4 else (255,) + tuple(raw)
+            raise ValidationError("{}: {!r} is not #rrggbb or #aarrggbb.".format(name, value))
+        if "," in text:
+            try:
+                value = [float(part) if "." in part else int(part) for part in text.split(",")]
+            except ValueError:
+                raise ValidationError("{}: {!r} is not a list of numbers.".format(name, text)) from None
+        else:
+            try:
+                from System.Drawing import Color  # only inside Rhino
+                named = Color.FromName(text)
+                if named.IsKnownColor:
+                    return (int(named.A), int(named.R), int(named.G), int(named.B))
+            except ImportError:
+                pass
+            raise ValidationError("{}: unknown colour {!r}.".format(name, value))
+    try:
+        nums = list(value)
+    except TypeError:
+        raise ValidationError("{} must be a colour (got {!r}).".format(name, value)) from None
+    if len(nums) not in (3, 4) or not all(is_number(n) for n in nums):
+        raise ValidationError("{} needs 3 (RGB) or 4 (ARGB) numbers (got {!r}).".format(name, value))
+    if all(isinstance(n, float) and n <= 1.0 for n in nums):
+        nums = [n * 255.0 for n in nums]
+    nums = [int(round(n)) for n in nums]
+    if any(n < 0 or n > 255 for n in nums):
+        raise ValidationError("{} values must be 0..255 (or 0..1 floats) (got {!r}).".format(name, value))
+    if len(nums) == 3:
+        nums = [255] + nums
+    return tuple(nums)
+
+
 def require_list(name: str, value: Any) -> list | tuple:
     """Ensure value is a list/tuple and return it, else raise ValidationError."""
     if value is None or not isinstance(value, (list, tuple)):

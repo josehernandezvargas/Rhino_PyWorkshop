@@ -10,6 +10,7 @@ from .iolib import (
     require_list,
     require_nonempty_list,
     to_bool,
+    to_colour,
     to_float,
     validate_scalar,
     validate_type,
@@ -30,6 +31,7 @@ __all__ = [
     "require_nonempty_list",
     "to_float",
     "to_bool",
+    "to_colour",
     "validate_scalar",
     "validate_type",
 ]
