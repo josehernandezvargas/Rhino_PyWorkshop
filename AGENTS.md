@@ -193,6 +193,7 @@ unless specifically asked to.
 | `gcodelib.py` | The shared, machine-agnostic G-code module (rebuilt — see §4). Machine-profile abstraction (`load_machine_properties`, `is_within_build_volume` — supports both rectangular `x/y/z` and radial/delta `r/h` build volumes), `calculate_flow` (canonical formula), `gcodeline`/`travel_move`/`print_move`/`retract`/`unretract`, `purge_duplicate_points`/`purge_collinear_points`/`center_points_to_origin`, `curve_to_polyline_points`/`curve_to_points`, `build_header`, `save_gcode_file`, and a `GCodeLib` class wrapping the stateful per-run workflow (`get_part_dims`, `check_print`, `add_header`, `save`). Imports `geometrylib`, `iolib`. | Yes |
 | `kukalib.py` | `KukaKRL` class: KRL program assembly (`krl_header`; motions `ptp`, `ptp_pose` (Cartesian, S/T), `ptp_rel`, `lin`, `lin_rel` (#BASE/#TOOL, rotations), `circ`/`circ_rel` (CA), a `start_spline`/`spl`/`slin`/`scirc`/`end_spline` block; settings `set_velocity`, `set_acceleration`, `set_approximation`, `set_orientation_mode`, `set_ptp_velocity`/`set_ptp_acceleration`; `set_output`, `wait`, fold/comment helpers), tool/base/velocity validation (delegates to `iolib.validate_scalar`), safe filename truncation on write (`write_file`). Module functions `pose`/`poses`/`arc_poses` turn Rhino planes, points and arcs (duck-typed, ids via a lazy `rhinoscriptsyntax` import) into the `(X, Y, Z, A, B, C)` tuples the motions take; `abc_from_axes`/`axes_from_abc` are the KUKA ZYX angle maths. Imports `iolib`. | No (pure string assembly + file I/O; importable and tested headless with stand-in Rhino objects) |
 | `beadlib.py` | Printed-filament footprint from toolpath centrelines: `BeadOptions` (`bead_width`, `corner_style`, `end_cap`, `corner_blend`, `corner_bulge`, `corner_mitre`, `fuse_gap`, `union`, `tolerance`), the `CORNERS` registry with `register_corner` (`round`, `mitre`, `bevel`, `blend`, `bulge`), `sweep_constant`/`sweep_variable`, `fillet_polyline`, `densify`, `turn_angles`/`windowed_turn`, `footprint`, `islands` (regions enclosed by the bead), `close_gaps`, `rings`, `width_from_flow`. The footprint is a disc sweep of the whole polyline (shapely/GEOS buffer), never a two-sided offset. Imports `iolib` and shapely only. | No (tested headless in `tests/test_beadlib.py`) |
+| `ghlib.py` | The Repo Script component (`gh/repo_script_loader.py`, pinned variant `gh/duet3d_delta_component.py`): `parse_docstring_io`/`parse_script_io` read a script's `Inputs:`/`Outputs:` docstring into names + access (item/list/tree), `resolve_script`/`list_scripts` find scripts under `scripts/`, `params_in_sync`/`sync_params` make the component's params match (wires of kept names are kept; `out` is never removed), `run_script(ghenv, globals(), script=None)` schedules a param update when needed, else `exec`s the script with the component's globals and copies the outputs back. Scripts with no IO docstring keep hand-made params. Imports `iolib`; `Grasshopper` only inside functions. | No (tested headless in `tests/test_ghlib.py` with stand-in component objects) |
 | `srflib.py` | Image/surface sampling and pattern generation: `sample_surface_color`, `closest_srf`, `remap_rgb_channels`, `evaluate_parameter` (fixed/image/gradient sourcing — see §5 for a **known gap**), `get_division_parameters`, `build_alternating_polylines`, `generate_pattern_stack`, `build_gradient_pattern`/`build_stack_pattern` (share a private `_gradient_factor` helper). Imports `geometrylib`, `iolib`. | Yes |
 
 `libs/__init__.py` only re-exports `iolib`'s public names (CSV/XLSX + validation) —
@@ -341,6 +342,11 @@ already-scoped-out targets (not yet implemented):
   consolidation per the maintainer. When you find apparent duplication, especially in
   a script whose docstring calls it "experimental," "alpha," or "self-contained,"
   **ask before deleting/merging** rather than assuming it's dead weight.
+- **Keep a script's `Inputs:`/`Outputs:` docstring in sync with its globals.** The Repo
+  Script component (`libs/ghlib.py`) builds the component's params from it: one
+  `name: description` line per param, "list access"/"tree access" (or "list of") in the
+  description where needed. A new input that is not in the docstring never reaches the
+  script through that component.
 - **Preserve GH component input/output variable names exactly.** These are the
   contract with an external `.gh` file this repo doesn't contain. Internal helper
   function names can be freely renamed; top-level script globals that GH reads/writes
@@ -562,3 +568,16 @@ install via `# r:`).
 - Headless-checked with stub `rhinoscriptsyntax` (all modes, per-point/per-curve/single
   mixing values, cleaning, out-of-volume report, file save). Needs a GH run and a dry run
   on the printer.
+
+### 2026-12-16 — Repo Script component (`libs/ghlib.py`)
+
+- New `libs/ghlib.py`, `gh/repo_script_loader.py` (generic component: `script` input) and
+  `gh/duet3d_delta_component.py` (pinned to `duet3d_delta`). Replaces pasting a script into
+  a Script component and making its params by hand. Params come from the docstring;
+  updates are scheduled with `GH_Document.ScheduleSolution` (params cannot change inside
+  SolveInstance); a failed update is reported on the component, not retried in a loop.
+- Headless-checked: `tests/test_ghlib.py` (parser on every script, sync/run with stand-in
+  component objects), and `duet3d_delta` run through `run_script` against stub
+  `rhinoscriptsyntax` gives the same header/body/footer as running the file directly.
+- Needs a GH run: `CreateParameter`/`RegisterInputParam` on the Rhino 8 Script component,
+  access set from code, the scheduled update, outputs read back from `globals()`.

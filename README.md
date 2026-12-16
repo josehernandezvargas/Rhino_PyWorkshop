@@ -22,6 +22,8 @@ surface-driven parameter control, and machine-code export for desktop FFF printe
 |---|---|
 | `libs/` | Shared helper modules imported by the scripts (see below). |
 | `scripts/` | One file per Grasshopper Script component. Each script reads its inputs as bare globals injected by Grasshopper (`toolpath`, `nozzle`, ...) and assigns its outputs the same way (`a`, `preview`, ...). The `.gh` canvases themselves are not versioned. |
+| `gh/` | Grasshopper component code: `repo_script_loader.py` (the Repo Script component that runs any script, see below), `duet3d_delta_component.py` (the same pinned to the Duet3D exporter) and `ultimaker_standalone_component.gh`. |
+| `tests/` | Headless tests (`test_beadlib.py`, `test_ghlib.py`). |
 | `machine_settings/` | JSON machine/material profiles: `ultimaker2.json` (cartesian), `wasp.json` (delta) and `kuka.json` (robot bead geometry + material data). |
 | `AGENTS.md` | Detailed working notes for anyone (human or coding agent) editing the code: runtime constraints, import convention, verification tiers, known debt. Read it before changing anything non-trivial. |
 | `REPO_DOCUMENTATION.md` | Capability summary aimed at academic reporting. |
@@ -44,6 +46,32 @@ search path of the Rhino 8 script runtime. Either:
 After editing a library file, restart Rhino (or reset the script engine) so the cached
 module is reloaded; `scripts/kuka.py` even checks for a stale `kukalib` and tells you.
 
+## Using a script as a component: the Repo Script component
+
+Instead of pasting a script into a Script component and creating its inputs and
+outputs by hand, use one component that runs scripts straight from the repo:
+
+1. Make it once: put a Rhino 8 Script component (Python 3) on a canvas, paste
+   `gh/repo_script_loader.py` into it, rename its input `x` to `script`, and save it with
+   *File > Create User Object...* (e.g. "Repo Script").
+2. Use it: connect a Panel with a script name to `script` (`duet3d_delta`,
+   `bead_footprint`, `krl/krl_save`, or a full `.py` path). On the first run the component
+   reads the script's `Inputs:`/`Outputs:` docstring and makes the matching inputs and
+   outputs, with List Access where the docstring says "list access" or "list of". It then
+   runs the file from the repo, so a `git pull` updates every canvas.
+
+A component pinned to one script has no `script` input: `gh/duet3d_delta_component.py`
+is the Duet3D exporter (`ghlib.run_script(ghenv, globals(), "duet3d_delta")`); copy it and
+change the name for another script.
+
+The params come from the script docstring, so keep it up to date: one `name: description`
+line per input under `Inputs:` and per output under `Outputs:`, with "list access" or
+"tree access" in the description where needed (see `scripts/duet3d_delta.py`). Bullets
+(`- name:`), `name (type):` and the column table of the `krl/` scripts are also read.
+Scripts with no such docstring (`filament_mesh`, `ultimaker`, `ultimaker_standalone`,
+`wasp_delta`, `krl/krl_mill_holes`) still run, with params you add by hand. The logic is
+in `libs/ghlib.py` (tested headless in `tests/test_ghlib.py`).
+
 ## Libraries (`libs/`)
 
 | Module | Role | Needs Rhino? |
@@ -55,10 +83,11 @@ module is reloaded; `scripts/kuka.py` even checks for a stale `kukalib` and tell
 | `printlib.py` | Print-path preparation: centring on the build plate, levelling to Z=0, uniform Brep slicing, pattern-based curve stacking, material estimation, bead footprint surfaces (`bead_footprint`, Rhino side of `beadlib`). | Yes |
 | `beadlib.py` | Printed-filament footprint from toolpath centrelines: robust disc sweep (no self-intersecting offsets, no corner artefacts), corner types `round`/`mitre`/`bevel`/`blend`/`bulge` in an extensible registry, end caps, bead fusing, islands (regions enclosed by the bead), width from flow. Needs `shapely`. | No |
 | `gcodelib.py` | Machine profiles (cartesian and delta build volumes), the canonical flow formula, G-code line/header/file helpers and the stateful `GCodeLib` class. | Yes |
+| `ghlib.py` | The Repo Script component: reads a script's `Inputs:`/`Outputs:` docstring (`parse_script_io`), finds scripts by name (`resolve_script`, `list_scripts`), updates the component's params to match (`sync_params`) and runs the script from the repo (`run_script`). | No (Grasshopper only inside the functions that change the component) |
 | `kukalib.py` | `KukaKRL`: KRL program assembly with header, PTP/LIN/LIN_REL moves, outputs, waits, local subprograms and declarations, speed safety caps and safe file writing. | No |
 
 The libraries form a DAG: `iolib` <- `geometrylib` <- `curvelib`, `srflib`, `gcodelib`
-<- `printlib`; `kukalib` and `beadlib` only depend on `iolib`, and `printlib` imports
+<- `printlib`; `kukalib`, `beadlib` and `ghlib` only depend on `iolib`, and `printlib` imports
 `beadlib` inside `bead_footprint` only. Keep it that way.
 
 ## Scripts (`scripts/`)
@@ -119,10 +148,11 @@ committing:
 python -m py_compile libs/*.py scripts/*.py
 ```
 
-`libs/beadlib.py` has a headless test file (needs shapely):
+`libs/beadlib.py` and `libs/ghlib.py` have headless test files (beadlib needs shapely):
 
 ```bash
 python tests/test_beadlib.py
+python tests/test_ghlib.py
 ```
 
 Pure logic (`iolib`, `kukalib`, `gcodelib.calculate_flow`, `srflib` gradients, ...) can be
