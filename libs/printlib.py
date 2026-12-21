@@ -383,3 +383,72 @@ def bead_footprint(curves, bead_width=None, corner_style="round", end_cap="round
         areas.append(a_branch)
         islands.append(i_branch)
     return surfaces, outlines, areas, islands, opt
+
+# ---------------------------------------------------------------------------
+# Support check display (Rhino adapter for supportlib)
+# ---------------------------------------------------------------------------
+
+def support_filaments(layers, report, bead_width=None, layer_height=None):
+    """
+    Coloured filament mesh of a supportlib report.
+
+    One box per segment, bead_width wide and layer_height tall, with its top at
+    the toolpath (the nozzle height), coloured by its support class with the
+    gcode-review palette (supportlib.CLASS_COLORS): green supported, yellow near
+    the limit, cyan bridge within limit, orange steep overhang, magenta bridge
+    too long, red unsupported.
+
+    Parameters
+    ----------
+    layers: list
+        the same nested layers/paths/points given to supportlib.analyze_support
+        (points as Point3d or (x, y, z)).
+    report: supportlib.SupportReport
+        result of analyze_support for those layers.
+    bead_width: float, optional
+        default: the report's bead width.
+    layer_height: float, optional
+        default: the report's median layer height, else half the bead width.
+
+    Returns
+    -------
+    Rhino.Geometry.Mesh with vertex colours (previews in colour in Grasshopper).
+    """
+    import Rhino.Geometry as rg
+    import System.Drawing as sd
+    import supportlib as sl
+
+    w = float(bead_width if bead_width is not None else report.bead_width)
+    if layer_height is None:
+        layer_height = report.stats.get("median_layer_height") or 0.5 * w
+    h = io.validate_scalar("layer_height", layer_height, min_value=0, allow_zero=False)
+    colors = [sd.Color.FromArgb(r, g, b) for r, g, b in sl.CLASS_COLORS]
+
+    mesh = rg.Mesh()
+    for layer, layer_classes in zip(io.as_list(layers), report.classes):
+        paths = io.as_list(layer)
+        if paths and sl.is_point(paths[0]):
+            paths = [paths]
+        for path, path_classes in zip(paths, layer_classes):
+            pts = [rg.Point3d(*sl.xyz(p)) for p in io.as_list(path) if p is not None]
+            for k, cls in enumerate(path_classes):
+                a, b = pts[k], pts[k + 1]
+                along = rg.Vector3d(b.X - a.X, b.Y - a.Y, 0.0)
+                if not along.Unitize():
+                    continue
+                side = rg.Vector3d.CrossProduct(rg.Vector3d.ZAxis, along) * (w / 2.0)
+                down = rg.Vector3d(0.0, 0.0, -h)
+                base = mesh.Vertices.Count
+                for p in (a, b):
+                    for v in (side, -side, -side + down, side + down):
+                        mesh.Vertices.Add(p + v)
+                        mesh.VertexColors.Add(colors[cls] if 0 <= cls < len(colors) else colors[0])
+                # a0..a3 = base..base+3, b0..b3 = base+4..base+7
+                for i in range(4):
+                    j = (i + 1) % 4
+                    mesh.Faces.AddFace(base + i, base + 4 + i, base + 4 + j, base + j)
+                mesh.Faces.AddFace(base + 3, base + 2, base + 1, base)
+                mesh.Faces.AddFace(base + 4, base + 5, base + 6, base + 7)
+    mesh.Normals.ComputeNormals()
+    mesh.Compact()
+    return mesh

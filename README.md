@@ -51,15 +51,16 @@ module is reloaded; `scripts/kuka.py` even checks for a stale `kukalib` and tell
 | `iolib.py` | CSV/XLSX IO and the shared validation helpers (`ValidationError`, `report_issue`, `validate_scalar`, `validate_type`, ...). | No |
 | `geometrylib.py` | Interpolation and remapping (`lerp`, `invlerp`, `remap`, `minmaxcap`), bounding boxes, angles, timestamps, pattern normalisation. | Yes |
 | `curvelib.py` | Curve construction and measurement helpers (centred lines, self-intersections, spiralising, rounded rectangles, two-sided offsets). | Yes |
-| `srflib.py` | Image sampling on surfaces (`sample_surface_color`, cached bitmaps), RGB remapping, gradient profiles (`GRADIENT_MODES`) and alternating zig-zag pattern stacks. | Yes |
-| `printlib.py` | Print-path preparation: centring on the build plate, levelling to Z=0, uniform Brep slicing, pattern-based curve stacking, material estimation, bead footprint surfaces (`bead_footprint`, Rhino side of `beadlib`). | Yes |
+| `srflib.py` | Image sampling on surfaces (`sample_surface_color`, `image_color_at` for a known UV, cached bitmaps), RGB remapping, gradient profiles (`GRADIENT_MODES`) and alternating zig-zag pattern stacks. | Yes |
+| `printlib.py` | Print-path preparation: centring on the build plate, levelling to Z=0, uniform Brep slicing, pattern-based curve stacking, material estimation, bead footprint surfaces (`bead_footprint`, Rhino side of `beadlib`), coloured support-check filaments (`support_filaments`, Rhino side of `supportlib`). | Yes |
 | `beadlib.py` | Printed-filament footprint from toolpath centrelines: robust disc sweep (no self-intersecting offsets, no corner artefacts), corner types `round`/`mitre`/`bevel`/`blend`/`bulge` in an extensible registry, end caps, bead fusing, islands (regions enclosed by the bead), width from flow. Needs `shapely`. | No |
+| `supportlib.py` | Overhang, bridge and unsupported-bead check of layered toolpaths (Python port of the gcode-review viewer's support analysis, same material profiles and colours): overhang in degrees and as % of the bead width per layer, bridges, loose ends, issues merged across layers, one-line summary for a component warning. | No |
 | `gcodelib.py` | Machine profiles (cartesian and delta build volumes), the canonical flow formula, G-code line/header/file helpers and the stateful `GCodeLib` class. | Yes |
 | `kukalib.py` | `KukaKRL`: KRL program assembly with header, PTP/LIN/LIN_REL moves, outputs, waits, local subprograms and declarations, speed safety caps and safe file writing. | No |
 
 The libraries form a DAG: `iolib` <- `geometrylib` <- `curvelib`, `srflib`, `gcodelib`
-<- `printlib`; `kukalib` and `beadlib` only depend on `iolib`, and `printlib` imports
-`beadlib` inside `bead_footprint` only. Keep it that way.
+<- `printlib`; `kukalib`, `beadlib` and `supportlib` only depend on `iolib`, and `printlib` imports
+`beadlib` inside `bead_footprint` and `supportlib` inside `support_filaments` only. Keep it that way.
 
 ## Scripts (`scripts/`)
 
@@ -123,6 +124,12 @@ python -m py_compile libs/*.py scripts/*.py
 
 ```bash
 python tests/test_beadlib.py
+```
+
+`libs/supportlib.py` has one too (no dependencies):
+
+```bash
+python tests/test_supportlib.py
 ```
 
 Pure logic (`iolib`, `kukalib`, `gcodelib.calculate_flow`, `srflib` gradients, ...) can be

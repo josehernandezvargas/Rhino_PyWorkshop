@@ -112,14 +112,29 @@ def sample_surface_color(pt, surface, image_path, as_hsl=False):
     # Find UV parameter on surface for closest point
     (u, v), u_dom, v_dom = _surface_domains_and_uv(surface, pt3d)
 
-    # Image dimensions
+    return image_color_at(img, gl.invlerp(u_dom[0], u_dom[1], u), gl.invlerp(v_dom[0], v_dom[1], v), as_hsl)
+
+
+def image_color_at(image_source, u_norm, v_norm, as_hsl=False):
+    """
+    Colour of an image at normalised surface coordinates (0..1, 0..1).
+
+    Use it when the UV is already known (one closest-point search for both
+    gradients and image), instead of sample_surface_color.
+
+    Parameters:
+        image_source (str or Bitmap): image path (cached per file) or bitmap.
+        u_norm, v_norm (float): normalised U and V; V = 0 is the image bottom.
+        as_hsl (bool): If True, returns (H, S, L); otherwise (R, G, B).
+    """
+    img = _coerce_bitmap(image_source)
     img_w = img.Width
     img_h = img.Height
 
     # Map U to pixel X and V to pixel Y (flip V because image origin is top-left).
     # Clamp so rounding at the domain edges can never index outside the image.
-    px = gl.minmaxcap(0, img_w - 1, int(round(gl.remap(u_dom[0], u_dom[1], 0, img_w - 1, u))))
-    py = gl.minmaxcap(0, img_h - 1, int(round(gl.remap(v_dom[0], v_dom[1], img_h - 1, 0, v))))
+    px = gl.minmaxcap(0, img_w - 1, int(round(gl.remap(0.0, 1.0, 0, img_w - 1, u_norm))))
+    py = gl.minmaxcap(0, img_h - 1, int(round(gl.remap(0.0, 1.0, img_h - 1, 0, v_norm))))
 
     # Sample pixel color
     color = img.GetPixel(px, py)
