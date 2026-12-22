@@ -173,6 +173,16 @@ def as_list(value: Any) -> list:
         return [value]
 
 
+def optional_input(scope: dict, name: str, default: Any = None) -> Any:
+    """Value of an optional Grasshopper input, default when it is missing or not connected.
+
+    scope: the script's globals(), where Grasshopper puts the inputs. An input
+    that does not exist on the component, or is None or empty text, gives default.
+    """
+    value = scope.get(name)
+    return default if value is None or (isinstance(value, str) and value == "") else value
+
+
 def to_float(name: str, value: Any) -> float:
     """Number or numeric text -> float, else raise ValidationError.
 

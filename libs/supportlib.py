@@ -49,28 +49,38 @@ import iolib as io
 # bead_width / layer_height: (min, max) the material is normally printed at.
 # max_layer_to_width: layer height as a share of the bead width.
 # Rules of thumb, not guarantees: tune them per material, nozzle or mix.
+# hang_length: longest piece of fresh filament that hangs from the nozzle before it
+#     tears under its own weight (mm), used by saglib only (gcode-review has no such
+#     value). PLACEHOLDERS, measure yours: extrude straight down and measure the piece
+#     that falls off. Concrete and clay: a mortar of 1 kPa yield stress and
+#     2140 kg/m3. Plastics: set so that max_bridge sags by one 0.2 mm layer.
 # Concrete: 17.5 deg is the reference measured for cementitious corbelling
 # without support (Arup, cited in Appl. Sci. 2024, 14(17), 7800); fresh
 # concrete cannot bridge, so any span over a gap wider than a bead is flagged.
 MATERIAL_PROFILES = {
     "pla": {
         "name": "PLA", "max_overhang": 45.0, "max_bridge": 50.0, "max_unsupported": 2.0,
+        "hang_length": 1560.0,
         "bead_width": (0.2, 1.2), "layer_height": (0.05, 0.6), "max_layer_to_width": 0.8,
     },
     "abs": {
         "name": "ABS / ASA", "max_overhang": 45.0, "max_bridge": 30.0, "max_unsupported": 1.5,
+        "hang_length": 560.0,
         "bead_width": (0.2, 1.2), "layer_height": (0.05, 0.6), "max_layer_to_width": 0.8,
     },
     "nylon": {
         "name": "Nylon (PA)", "max_overhang": 40.0, "max_bridge": 20.0, "max_unsupported": 1.0,
+        "hang_length": 250.0,
         "bead_width": (0.2, 1.2), "layer_height": (0.05, 0.5), "max_layer_to_width": 0.75,
     },
     "clay": {
         "name": "Clay / ceramic paste", "max_overhang": 30.0, "max_bridge": 5.0, "max_unsupported": 2.0,
+        "hang_length": 80.0,
         "bead_width": (1.0, 12.0), "layer_height": (0.5, 6.0), "max_layer_to_width": 0.6,
     },
     "concrete": {
         "name": "Concrete / mortar", "max_overhang": 20.0, "max_bridge": 0.0, "max_unsupported": 5.0,
+        "hang_length": 80.0,
         "bead_width": (10.0, 80.0), "layer_height": (5.0, 30.0), "max_layer_to_width": 0.6,
     },
 }
@@ -127,7 +137,7 @@ def match_material(text):
 
 
 def get_material_profile(material=None, max_overhang=None, max_bridge=None, max_unsupported=None,
-                         max_overhang_pct=None):
+                         max_overhang_pct=None, hang_length=None):
     """Material profile (a copy) by id or name, with optional limit overrides.
 
     material: profile id ("concrete", "clay", "pla", "abs", "nylon"), a name
@@ -138,6 +148,7 @@ def get_material_profile(material=None, max_overhang=None, max_bridge=None, max_
     max_overhang_pct: optional second overhang limit, the edge step per layer
         as % of the bead width (e.g. 15). A bead is steep when it is past
         either limit. Profiles have none by default (None).
+    hang_length: replaces the profile's hang length (mm, > 0), see saglib.
 
     Raises iolib.ValidationError for an unknown material or an invalid limit.
     """
@@ -162,6 +173,8 @@ def get_material_profile(material=None, max_overhang=None, max_bridge=None, max_
         profile["max_bridge"] = io.validate_scalar("max_bridge", max_bridge, min_value=0)
     if max_unsupported is not None:
         profile["max_unsupported"] = io.validate_scalar("max_unsupported", max_unsupported, min_value=0)
+    if hang_length is not None:
+        profile["hang_length"] = io.validate_scalar("hang_length", hang_length, min_value=0, allow_zero=False)
     return profile
 
 
@@ -213,6 +226,80 @@ def _walk_cells(x0, y0, x1, y1, cell, visit):
         if t_max_x > 1 and t_max_y > 1 and (cx != end_x or cy != end_y):
             visit(end_x, end_y)
             return
+
+
+def is_point(value):
+    """True for one point: an object with X, or a sequence of 3 numbers."""
+    if hasattr(value, "X"):
+        return True
+    if isinstance(value, (list, tuple)) and len(value) == 3:
+        return all(io.is_number(v) for v in value)
+    return False
+
+
+def layer_paths(layer):
+    """Paths of one layer as lists of (x, y, z), None points dropped.
+
+    layer: a list of paths (each a list of points), or a single path given as
+    the layer itself (a list of points).
+    """
+    paths = io.as_list(layer)
+    if paths and is_point(paths[0]):
+        paths = [paths]
+    return [[xyz(p) for p in io.as_list(path) if p is not None] for path in paths]
+
+
+class BeadIndex(object):
+    """Bead segments of one layer in a plan grid, to look up what lies under a point.
+
+    reach: largest search radius (mm) the lookups will use. Segments are
+    (x0, y0, z0, x1, y1, z1) and are found by the id they were added with.
+    """
+
+    def __init__(self, reach):
+        self.cell = max(float(reach), 1e-3)  # a 3x3 neighbourhood covers the reach
+        self._grid = {}
+        self._segs = {}
+
+    def add(self, seg_id, seg):
+        self._segs[seg_id] = seg
+        grid = self._grid
+        _walk_cells(seg[0], seg[1], seg[3], seg[4], self.cell,
+                    lambda cx, cy: grid.setdefault((cx, cy), []).append(seg_id))
+
+    def within(self, px, py, radius):
+        """(distance, z, id, t) of every segment closer than radius in plan.
+
+        z is the height at the closest point, t its position on the segment (0..1).
+        """
+        limit_sq = radius * radius
+        found = []
+        cx = int(math.floor(px / self.cell))
+        cy = int(math.floor(py / self.cell))
+        seen = set()
+        for gx in (cx - 1, cx, cx + 1):
+            for gy in (cy - 1, cy, cy + 1):
+                for i in self._grid.get((gx, gy), ()):
+                    if i in seen:
+                        continue
+                    seen.add(i)
+                    ax, ay, az, bx, by, bz = self._segs[i]
+                    dx = bx - ax
+                    dy = by - ay
+                    len_sq = dx * dx + dy * dy
+                    t = ((px - ax) * dx + (py - ay) * dy) / len_sq if len_sq > 0 else 0.0
+                    t = 0.0 if t < 0 else (1.0 if t > 1 else t)
+                    ex = ax + dx * t - px
+                    ey = ay + dy * t - py
+                    dist_sq = ex * ex + ey * ey
+                    if dist_sq < limit_sq:
+                        found.append((math.sqrt(dist_sq), az + (bz - az) * t, i, t))
+        return found
+
+    def nearest(self, px, py, radius):
+        """The closest entry of within, or None when nothing is that close."""
+        found = self.within(px, py, radius)
+        return min(found, key=lambda hit: hit[0]) if found else None
 
 
 def _median(values):
@@ -359,13 +446,9 @@ def analyze_support(layers, bead_width, profile=None, max_issues=MAX_ISSUES_PER_
     classes = []       # nested output, filled at the end
     index_map = []     # (layer, path) -> list of segment ids
     for li, layer in enumerate(io.as_list(layers)):
-        paths = io.as_list(layer)
-        if paths and is_point(paths[0]):
-            paths = [paths]
         first = len(segs)
         layer_map = []
-        for path in paths:
-            pts = [xyz(p) for p in io.as_list(path) if p is not None]
+        for pts in layer_paths(layer):
             ids = []
             for k in range(len(pts) - 1):
                 ids.append(len(segs))
@@ -407,53 +490,20 @@ def analyze_support(layers, bead_width, profile=None, max_issues=MAX_ISSUES_PER_
         "max_overhang": 0.0, "max_overhang_pct": 0.0, "median_layer_height": median_rise,
     }
 
-    # ---- Grid of the previous printed layer (cells >= the search radius, so
-    # a 3x3 neighbourhood finds every segment within reach).
+    # ---- Beads of the previous printed layer.
     search_radius = 1.5 * w
-    cell = max(search_radius, 1e-3)
-    grid = {}
+    bead_index = BeadIndex(search_radius)
 
-    def build_grid(first, end):
-        grid.clear()
+    def index_layer(first, end):
+        index = BeadIndex(search_radius)
         for i in range(first, end):
-            if seg_len[i] <= 1e-6:
-                continue
-            s = segs[i]
-            _walk_cells(s[0], s[1], s[3], s[4], cell, lambda cx, cy, i=i: grid.setdefault((cx, cy), []).append(i))
-
-    nearest = [math.inf, 0.0, -1]  # distance, z at closest point, segment id
-
-    def nearest_below(px, py, radius):
-        best_sq = radius * radius
-        nearest[0] = math.inf
-        nearest[2] = -1
-        cx = int(math.floor(px / cell))
-        cy = int(math.floor(py / cell))
-        seen = set()
-        for gx in (cx - 1, cx, cx + 1):
-            for gy in (cy - 1, cy, cy + 1):
-                for i in grid.get((gx, gy), ()):
-                    if i in seen:
-                        continue
-                    seen.add(i)
-                    ax, ay, az, bx, by, bz = segs[i]
-                    dx = bx - ax
-                    dy = by - ay
-                    len_sq = dx * dx + dy * dy
-                    t = ((px - ax) * dx + (py - ay) * dy) / len_sq if len_sq > 0 else 0.0
-                    t = 0.0 if t < 0 else (1.0 if t > 1 else t)
-                    ex = ax + dx * t - px
-                    ey = ay + dy * t - py
-                    dist_sq = ex * ex + ey * ey
-                    if dist_sq < best_sq:
-                        best_sq = dist_sq
-                        nearest[0] = math.sqrt(dist_sq)
-                        nearest[1] = az + (bz - az) * t
-                        nearest[2] = i
+            if seg_len[i] > 1e-6:
+                index.add(i, segs[i])
+        return index
 
     def edge_overhang(ex, ey):
-        nearest_below(ex, ey, search_radius)
-        return w if nearest[0] == math.inf else max(0.0, nearest[0] - half)
+        hit = bead_index.nearest(ex, ey, search_radius)
+        return w if hit is None else max(0.0, hit[0] - half)
 
     # ---- Issue regions, merged across layers (union-find).
     regions = []
@@ -586,18 +636,18 @@ def analyze_support(layers, bead_width, profile=None, max_issues=MAX_ISSUES_PER_
                     sample = _S_AIR
                     out = w
                 else:
-                    nearest_below(px, py, w)
-                    if nearest[0] == math.inf:
+                    hit = bead_index.nearest(px, py, w)
+                    if hit is None:
                         sample = _S_AIR
                         out = w
                         # Look a little wider to tie this run to a problem right below it.
-                        nearest_below(px, py, search_radius)
-                        if nearest[2] >= 0 and seg_region[nearest[2]] >= 0:
-                            below.append(seg_region[nearest[2]])
+                        hit = bead_index.nearest(px, py, search_radius)
+                        if hit is not None and seg_region[hit[2]] >= 0:
+                            below.append(seg_region[hit[2]])
                     else:
-                        if seg_region[nearest[2]] >= 0:
-                            below.append(seg_region[nearest[2]])
-                        rise = pz - nearest[1]
+                        if seg_region[hit[2]] >= 0:
+                            below.append(seg_region[hit[2]])
+                        rise = pz - hit[1]
                         if rise >= min_rise:
                             # (A smaller rise leans on the bead sideways: no overhang angle.)
                             out = max(edge_overhang(px + nx * half, py + ny * half),
@@ -666,7 +716,7 @@ def analyze_support(layers, bead_width, profile=None, max_issues=MAX_ISSUES_PER_
         close_run(False)
         if printed_here:
             have_below = True
-            build_grid(first, end)
+            bead_index = index_layer(first, end)
 
     # ---- Lengths per class.
     keys = {OK: "ok", NEAR_LIMIT: "near_limit", BRIDGE: "bridge", STEEP: "steep",
@@ -720,12 +770,3 @@ def analyze_support(layers, bead_width, profile=None, max_issues=MAX_ISSUES_PER_
 
     nested = [[[seg_class[i] for i in ids] for ids in layer_map] for layer_map in index_map]
     return SupportReport(profile, w, nested, group_list, stats, warnings, coarsened)
-
-
-def is_point(value):
-    """True for one point: an object with X, or a sequence of 3 numbers."""
-    if hasattr(value, "X"):
-        return True
-    if isinstance(value, (list, tuple)) and len(value) == 3:
-        return all(io.is_number(v) for v in value)
-    return False

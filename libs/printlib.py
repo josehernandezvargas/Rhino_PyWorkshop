@@ -385,18 +385,89 @@ def bead_footprint(curves, bead_width=None, corner_style="round", end_cap="round
     return surfaces, outlines, areas, islands, opt
 
 # ---------------------------------------------------------------------------
-# Support check display (Rhino adapter for supportlib)
+# Filament preview, support check and sag display (Rhino side of supportlib, saglib)
 # ---------------------------------------------------------------------------
+
+def filament_boxes(layers, bead_width, layer_height, colours, vertical=False):
+    """
+    Coloured filament mesh: one box per segment, with its top at the toolpath.
+
+    Light enough for a whole print. scripts/filament_mesh.py makes the detailed
+    rounded section of a single bead.
+
+    Parameters
+    ----------
+    layers: list
+        nested layers/paths/points (Point3d or (x, y, z)).
+    bead_width: float, or nested layers/paths/values
+        one width for everything, or one per point.
+    layer_height: float
+        box height (mm).
+    colours: nested layers/paths/System.Drawing.Color
+        one per segment, or one per point (blended along the segment).
+    vertical: bool
+        also draw segments with no length in plan, e.g. a hanging loose end
+        (they take the direction of the segment before them, or after).
+
+    Returns
+    -------
+    Rhino.Geometry.Mesh with vertex colours (previews in colour in Grasshopper).
+    """
+    import Rhino.Geometry as rg
+    import supportlib as sl
+
+    h = io.validate_scalar("layer_height", layer_height, min_value=0, allow_zero=False)
+    same_width = io.is_number(bead_width)
+    mesh = rg.Mesh()
+    for li, layer in enumerate(io.as_list(layers)):
+        for pi, path in enumerate(sl.layer_paths(layer)):
+            path_colours = colours[li][pi]
+            per_point = len(path_colours) == len(path)
+            headings = []
+            for a, b in zip(path, path[1:]):
+                heading = rg.Vector3d(b[0] - a[0], b[1] - a[1], 0.0)
+                headings.append(heading if heading.Unitize() else None)
+            if vertical:
+                known = next((v for v in headings if v is not None), None)
+                for k, v in enumerate(headings):
+                    known = v if v is not None else known
+                    headings[k] = known
+            for k, heading in enumerate(headings):
+                if heading is None:
+                    continue
+                across = rg.Vector3d.CrossProduct(rg.Vector3d.ZAxis, heading)
+                p, q = rg.Point3d(*path[k]), rg.Point3d(*path[k + 1])
+                along = q - p
+                if not along.Unitize():
+                    continue
+                # Straight down for a level bead, square to the bead when it slopes.
+                down = rg.Vector3d.CrossProduct(across, along) * h
+                base = mesh.Vertices.Count
+                for end, point in ((k, p), (k + 1, q)):
+                    width = bead_width if same_width else bead_width[li][pi][end]
+                    side = across * (float(width) / 2.0)
+                    for v in (side, -side, -side + down, side + down):
+                        mesh.Vertices.Add(point + v)
+                        mesh.VertexColors.Add(path_colours[end if per_point else k])
+                # a0..a3 = base..base+3, b0..b3 = base+4..base+7
+                for i in range(4):
+                    j = (i + 1) % 4
+                    mesh.Faces.AddFace(base + i, base + 4 + i, base + 4 + j, base + j)
+                mesh.Faces.AddFace(base + 3, base + 2, base + 1, base)
+                mesh.Faces.AddFace(base + 4, base + 5, base + 6, base + 7)
+    mesh.Normals.ComputeNormals()
+    mesh.Compact()
+    return mesh
+
 
 def support_filaments(layers, report, bead_width=None, layer_height=None):
     """
-    Coloured filament mesh of a supportlib report.
+    Coloured filament mesh of a supportlib report (see filament_boxes).
 
-    One box per segment, bead_width wide and layer_height tall, with its top at
-    the toolpath (the nozzle height), coloured by its support class with the
-    gcode-review palette (supportlib.CLASS_COLORS): green supported, yellow near
-    the limit, cyan bridge within limit, orange steep overhang, magenta bridge
-    too long, red unsupported.
+    Coloured by support class with the gcode-review palette
+    (supportlib.CLASS_COLORS): green supported, yellow near the limit, cyan
+    bridge within limit, orange steep overhang, magenta bridge too long, red
+    unsupported.
 
     Parameters
     ----------
@@ -412,43 +483,35 @@ def support_filaments(layers, report, bead_width=None, layer_height=None):
 
     Returns
     -------
-    Rhino.Geometry.Mesh with vertex colours (previews in colour in Grasshopper).
+    Rhino.Geometry.Mesh with vertex colours.
     """
-    import Rhino.Geometry as rg
     import System.Drawing as sd
     import supportlib as sl
 
     w = float(bead_width if bead_width is not None else report.bead_width)
     if layer_height is None:
         layer_height = report.stats.get("median_layer_height") or 0.5 * w
-    h = io.validate_scalar("layer_height", layer_height, min_value=0, allow_zero=False)
     colors = [sd.Color.FromArgb(r, g, b) for r, g, b in sl.CLASS_COLORS]
+    classes = [[[colors[c] if 0 <= c < len(colors) else colors[0] for c in path] for path in layer]
+               for layer in report.classes]
+    return filament_boxes(layers, w, layer_height, classes)
 
-    mesh = rg.Mesh()
-    for layer, layer_classes in zip(io.as_list(layers), report.classes):
-        paths = io.as_list(layer)
-        if paths and sl.is_point(paths[0]):
-            paths = [paths]
-        for path, path_classes in zip(paths, layer_classes):
-            pts = [rg.Point3d(*sl.xyz(p)) for p in io.as_list(path) if p is not None]
-            for k, cls in enumerate(path_classes):
-                a, b = pts[k], pts[k + 1]
-                along = rg.Vector3d(b.X - a.X, b.Y - a.Y, 0.0)
-                if not along.Unitize():
-                    continue
-                side = rg.Vector3d.CrossProduct(rg.Vector3d.ZAxis, along) * (w / 2.0)
-                down = rg.Vector3d(0.0, 0.0, -h)
-                base = mesh.Vertices.Count
-                for p in (a, b):
-                    for v in (side, -side, -side + down, side + down):
-                        mesh.Vertices.Add(p + v)
-                        mesh.VertexColors.Add(colors[cls] if 0 <= cls < len(colors) else colors[0])
-                # a0..a3 = base..base+3, b0..b3 = base+4..base+7
-                for i in range(4):
-                    j = (i + 1) % 4
-                    mesh.Faces.AddFace(base + i, base + 4 + i, base + 4 + j, base + j)
-                mesh.Faces.AddFace(base + 3, base + 2, base + 1, base)
-                mesh.Faces.AddFace(base + 4, base + 5, base + 6, base + 7)
-    mesh.Normals.ComputeNormals()
-    mesh.Compact()
-    return mesh
+
+def sag_filaments(report, broken_colour=(255, 45, 45)):
+    """
+    Coloured filament mesh of a saglib.SagReport (see filament_boxes).
+
+    Green where the bead stays put, through yellow to orange at a sag of one
+    layer height or more, broken_colour (R, G, B; red) on beads that would break.
+    """
+    import srflib
+    import supportlib as sl
+
+    stops = [(255,) + sl.CLASS_COLORS[c] for c in (sl.OK, sl.NEAR_LIMIT, sl.STEEP)]
+    broken = srflib.argb_to_color((255,) + tuple(broken_colour))
+    colours = [[[broken if is_broken else srflib.argb_to_color(
+                    srflib.gradient_colour(stops, sag / report.layer_height))
+                 for sag, is_broken in zip(sags, flags)]
+                for sags, flags in zip(layer_sags, layer_flags)]
+               for layer_sags, layer_flags in zip(report.sags, report.broken)]
+    return filament_boxes(report.points, report.widths, report.layer_height, colours, vertical=True)

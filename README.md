@@ -52,15 +52,16 @@ module is reloaded; `scripts/kuka.py` even checks for a stale `kukalib` and tell
 | `geometrylib.py` | Interpolation and remapping (`lerp`, `invlerp`, `remap`, `minmaxcap`), bounding boxes, angles, timestamps, pattern normalisation. | Yes |
 | `curvelib.py` | Curve construction and measurement helpers (centred lines, self-intersections, spiralising, rounded rectangles, two-sided offsets). | Yes |
 | `srflib.py` | Image sampling on surfaces (`sample_surface_color`, `image_color_at` for a known UV, cached bitmaps), RGB remapping, gradient profiles (`GRADIENT_MODES`) and alternating zig-zag pattern stacks. | Yes |
-| `printlib.py` | Print-path preparation: centring on the build plate, levelling to Z=0, uniform Brep slicing, pattern-based curve stacking, material estimation, bead footprint surfaces (`bead_footprint`, Rhino side of `beadlib`), coloured support-check filaments (`support_filaments`, Rhino side of `supportlib`). | Yes |
+| `printlib.py` | Print-path preparation: centring on the build plate, levelling to Z=0, uniform Brep slicing, pattern-based curve stacking, material estimation, bead footprint surfaces (`bead_footprint`, Rhino side of `beadlib`), coloured filament boxes for a whole print (`filament_boxes`), used by the support check (`support_filaments`) and the sag simulation (`sag_filaments`). | Yes |
 | `beadlib.py` | Printed-filament footprint from toolpath centrelines: robust disc sweep (no self-intersecting offsets, no corner artefacts), corner types `round`/`mitre`/`bevel`/`blend`/`bulge` in an extensible registry, end caps, bead fusing, islands (regions enclosed by the bead), width from flow. Needs `shapely`. | No |
 | `supportlib.py` | Overhang, bridge and unsupported-bead check of layered toolpaths (Python port of the gcode-review viewer's support analysis, same material profiles and colours): overhang in degrees and as % of the bead width per layer, bridges, loose ends, issues merged across layers, one-line summary for a component warning. | No |
+| `saglib.py` | Simplified sagging of beads over unsupported areas: closed-form catenaries layer by layer, driven by one measurable material value (hang length). Bridges, curved beads, loose ends, contact with what is below, breaking span. | No |
 | `gcodelib.py` | Machine profiles (cartesian and delta build volumes), the canonical flow formula, G-code line/header/file helpers and the stateful `GCodeLib` class. | Yes |
 | `kukalib.py` | `KukaKRL`: KRL program assembly with header, PTP/LIN/LIN_REL moves, outputs, waits, local subprograms and declarations, speed safety caps and safe file writing. | No |
 
 The libraries form a DAG: `iolib` <- `geometrylib` <- `curvelib`, `srflib`, `gcodelib`
-<- `printlib`; `kukalib`, `beadlib` and `supportlib` only depend on `iolib`, and `printlib` imports
-`beadlib` inside `bead_footprint` and `supportlib` inside `support_filaments` only. Keep it that way.
+<- `printlib`; `kukalib`, `beadlib` and `supportlib` only depend on `iolib`, `saglib` on `iolib` and
+`supportlib`, and `printlib` imports `beadlib`, `supportlib` and `srflib` inside the functions that use them only. Keep it that way.
 
 ## Scripts (`scripts/`)
 
@@ -95,6 +96,7 @@ The libraries form a DAG: `iolib` <- `geometrylib` <- `curvelib`, `srflib`, `gco
 | `img_projection.py` | Displaces points along a surface normal by the luminance of a projected image. |
 | `filament_mesh.py` | Sweeps a rounded-rectangle section along a curve into a mesh (filament preview). `width`/`height` take 1 value or 1 per polyline vertex; optional `colours` (1 or 1 per vertex) gives vertex colours. |
 | `filament_points.py` | Points + optional per-point `width`, `height`, `colours` -> polyline `curve` and per-vertex lists for `filament_mesh.py` (repeated points merged). |
+| `bridge_sag.py` | Sagged toolpaths, drop and width per point, coloured mesh and report for the unsupported beads of a layered toolpath (`saglib`). `curves` and `width` fit `filament_mesh.py`. |
 | `mixing_colours.py` | Mixing values 0..1 (0 = E1, 1 = E2) -> one colour per value between `colour_0` and `colour_1`, for the `colours` input of `filament_points.py`/`filament_mesh.py`. |
 | `bead_footprint.py` | Planar surfaces of the printed filament for the toolpath curves of one layer (`curve`), with corner types (`corner_style`, `corner_blend`, `corner_bulge`, `corner_mitre`), end caps, bead fusing, the bead width optionally read from a machine profile (`machine`), and an optional `islands` output with the regions enclosed by the bead. |
 
@@ -128,10 +130,11 @@ python -m py_compile libs/*.py scripts/*.py
 python tests/test_beadlib.py
 ```
 
-`libs/supportlib.py` has one too (no dependencies):
+`libs/supportlib.py` and `libs/saglib.py` have one too (no dependencies):
 
 ```bash
 python tests/test_supportlib.py
+python tests/test_saglib.py
 ```
 
 Pure logic (`iolib`, `kukalib`, `gcodelib.calculate_flow`, `srflib` gradients, ...) can be
