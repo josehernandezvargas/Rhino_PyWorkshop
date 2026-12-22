@@ -28,24 +28,47 @@ Inputs:
     steps: Default propagation depth in layers.
     opening_width: Default opening width.
     angle: Opening angle in degrees.
-    nozzle/N: Nozzle width used to compute the overlap stand-off.
+    nozzle: Nozzle width used to compute the overlap stand-off (an input
+        named N is accepted too).
     overlap: Overlap ratio as 0..1 or 0..100 percent.
-    max_overhang: Maximum support overhang angle in degrees for back-side runout.
+    max_overhang: Maximum overhang angle in degrees from vertical. Drives the
+        back-side support taper and is the limit of the overhang check.
+        Not connected: the material's value (concrete 20).
     preset: `0` disables presets and keeps the regular grid distribution.
 
-Optional GH inputs:
+Optional inputs:
     param_config: Dict configuring surface-driven parameters.
     gate_threshold: Legacy threshold input kept for backward compatibility.
     density: Normalized 0..1 global multiplier for appearance density.
     backface_reduction: Normalized 0..1 blend between constant and tapered back face.
     u_shift, v_shift, u_scale, v_scale, v_reverse, opening_scale:
         Same modulation inputs as the existing triangular script.
+    row_shift: Rows to shift the regular opening rows by (default 0).
+    seed_row_start: Rows kept free of openings at the bottom (default 5).
+    division_points, side_shift, shift_balance, skew_shift: Opening profile
+        modifiers (default 0).
+    random_seed: Seed of the random distribution (default 1).
+    generate_support: True adds the back-side support indents below the
+        openings (default False). Not related to `e`.
+    material: Material profile for the overhang/bridge check (supportlib):
+        concrete (default), clay, pla, abs, nylon, or a name such as "mortar".
+    bead_width: Printed bead width for the check. Default: nozzle.
+    max_bridge: Override of the material's longest bridge in mm (concrete 0).
+    max_overhang_pct: Optional second overhang limit: edge step per layer as
+        % of the bead width (e.g. 15). Not connected: angle limit only.
+    show_support: True builds the coloured filament preview `e` (default
+        False: `e` stays empty). The check and its warning always run.
 
 Outputs:
     a: Grasshopper tree of open polyline point rows.
     b: Preview geometry showing the sampled width gradient.
     c: Seed points used to generate the openings.
     d: Grasshopper tree of opening contour loops.
+    e: Coloured filament mesh of the support check (only with show_support):
+        green supported, yellow near the limit, cyan bridge within limit,
+        orange steep overhang, magenta bridge too long, red unsupported.
+    f: Support check report: summary, length per class, every issue with
+        its layers, angle and overhang as % of the bead width.
 """
 __author__ = "joseh"
 __version__ = "2026.03.24"
@@ -57,9 +80,12 @@ import random
 import Grasshopper as gh
 import Rhino
 import geometrylib as gl
+import iolib as io
+import printlib as pl
 import rhinoscriptsyntax as rs
+import supportlib as sl
 from ghpythonlib import treehelpers as th
-from srflib import sample_surface_color
+from srflib import image_color_at
 from System.Drawing import Color
 
 
@@ -69,7 +95,9 @@ DEFAULT_SHIFT_V = -5
 
 
 def _get_param(name, default):
-    return globals().get(name, default)
+    """GH input value, or `default` when the input is missing or not connected (None)."""
+    value = globals().get(name, None)
+    return default if value is None else value
 
 
 def _get_first_param(names, default=None):
@@ -86,17 +114,25 @@ def _stable_noise(seed_value, row_idx, t_norm):
     return raw - math.floor(raw)
 
 
-def _add_runtime_message(level, message):
-    """Emit a Grasshopper runtime message when available."""
+_is_number = io.is_number
+
+
+def _component():
+    """The GH component, or None outside Grasshopper (messages are then printed)."""
     try:
-        ghenv.Component.AddRuntimeMessage(level, message)
-    except Exception:
-        print(message)
+        return ghenv.Component
+    except NameError:
+        return None
 
 
-def _is_number(value):
-    """Return True for numeric values except booleans."""
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+def _add_runtime_message(level, message):
+    """Emit a Grasshopper runtime message (iolib.report_issue) for a GH message level."""
+    levels = {
+        gh.Kernel.GH_RuntimeMessageLevel.Error: "error",
+        gh.Kernel.GH_RuntimeMessageLevel.Warning: "warning",
+        gh.Kernel.GH_RuntimeMessageLevel.Remark: "remark",
+    }
+    io.report_issue(message, levels.get(level, "warning"), _component())
 
 
 def _normalize_param_mode(mode):
@@ -140,14 +176,26 @@ def _as_brep(geometry):
     raise TypeError("Expected a Rhino surface or Brep.")
 
 
+_PRIMARY_FACES = {}
+
+
 def _primary_face(geometry):
-    """Return the main face used for UV sampling and preview evaluation."""
-    if isinstance(geometry, Rhino.Geometry.Brep):
-        return max(
-            geometry.Faces,
-            key=lambda face: Rhino.Geometry.AreaMassProperties.Compute(face).Area,
-        )
-    return geometry
+    """Return the main (largest) face used for UV sampling and preview evaluation.
+
+    The face is cached per geometry: computing face areas for every sampled
+    point was the main cost on Brep inputs.
+    """
+    if not isinstance(geometry, Rhino.Geometry.Brep):
+        return geometry
+    cached = _PRIMARY_FACES.get(id(geometry))
+    if cached is not None and cached[0] is geometry:
+        return cached[1]
+    face = max(
+        geometry.Faces,
+        key=lambda item: Rhino.Geometry.AreaMassProperties.Compute(item).Area,
+    )
+    _PRIMARY_FACES[id(geometry)] = (geometry, face)
+    return face
 
 
 def _closest_surface_data(geometry, pt):
@@ -303,16 +351,22 @@ def _profile_side_widths(base_width, ref_width, t, division_points, side_shift, 
 
 
 def _sample_curve_points(curve, div_dist, sample_count=None):
-    """Return evenly sampled points along a curve."""
+    """Return `sample_count` points along a curve, equally spaced by length.
+
+    Both ends are included (for a closed curve the start point is repeated at
+    the end), as before; the spacing is now by arc length, not by parameter.
+    """
     curve_length = rs.CurveLength(curve)
     if sample_count is None:
         sample_count = max(2, int(curve_length / float(div_dist)) + 1)
-    domain = rs.CurveDomain(curve)
-    params = [
-        gl.lerp(domain[0], domain[1], float(i) / float(sample_count - 1))
-        for i in range(sample_count)
-    ]
-    return [rs.EvaluateCurve(curve, t) for t in params]
+    pts = list(rs.DivideCurve(curve, sample_count - 1) or [])
+    if len(pts) == sample_count - 1 and rs.IsCurveClosed(curve):
+        pts.append(pts[0])
+    if len(pts) != sample_count:
+        domain = rs.CurveDomain(curve)
+        params = [gl.lerp(domain[0], domain[1], float(i) / float(sample_count - 1)) for i in range(sample_count)]
+        pts = [rs.EvaluateCurve(curve, t) for t in params]
+    return pts
 
 
 def _curve_point_at_length(curve, distance):
@@ -431,11 +485,12 @@ def _validate_value(value, expected_type, message, coercer=None, allow_none=Fals
 
 
 def _validate_scalar(name, value, errors, minimum=None, allow_zero=False):
-    """Validate a numeric scalar and optionally enforce a lower bound."""
-    if not _is_number(value):
+    """Validate a numeric scalar (numbers or Panel text) and optionally enforce a lower bound."""
+    try:
+        value = io.to_float(name, value)
+    except io.ValidationError:
         _report("{} must be a number.".format(name), gh.Kernel.GH_RuntimeMessageLevel.Error, errors)
         return None
-    value = float(value)
     if minimum is not None:
         if allow_zero:
             is_invalid = value < minimum
@@ -450,6 +505,15 @@ def _validate_scalar(name, value, errors, minimum=None, allow_zero=False):
             )
             return None
     return value
+
+
+def _validate_bool(name, value, errors):
+    """bool, 0/1 or true/false Panel text (bool("False") would be True)."""
+    try:
+        return io.to_bool(name, value)
+    except io.ValidationError as exc:
+        _report(str(exc), gh.Kernel.GH_RuntimeMessageLevel.Error, errors)
+        return False
 
 
 def _validate_param_spec(name, spec, errors):
@@ -519,6 +583,13 @@ def _validate_param_spec(name, spec, errors):
         except ValueError as exc:
             _report(str(exc), gh.Kernel.GH_RuntimeMessageLevel.Error, errors)
             return None
+        if settings.get("axis", "u") not in ("u", "U", "v", "V") and "domain" not in settings:
+            _report(
+                "param_config['{}'] gradient on axis '{}' requires a 'domain'.".format(name, settings.get("axis")),
+                gh.Kernel.GH_RuntimeMessageLevel.Error,
+                errors,
+            )
+            return None
         if "domain" in settings:
             domain = settings["domain"]
             if (
@@ -584,6 +655,13 @@ def _validate_param_spec(name, spec, errors):
             _coerce_axis_value(settings.get("axis", "u"), (0.0, 0.0, 0.0), (0.5, 0.5))
         except ValueError as exc:
             _report(str(exc), gh.Kernel.GH_RuntimeMessageLevel.Error, errors)
+            return None
+        if settings.get("axis", "u") not in ("u", "U", "v", "V") and "domain" not in settings:
+            _report(
+                "param_config['{}'] gradient on axis '{}' requires a 'domain'.".format(name, settings.get("axis")),
+                gh.Kernel.GH_RuntimeMessageLevel.Error,
+                errors,
+            )
             return None
         if "scale" in settings and not _is_number(settings["scale"]):
             _report(
@@ -727,7 +805,8 @@ def _coerce_preset_value(value):
     preset_idx = int(round(float(value)))
     if preset_idx <= 0:
         return -1
-    return gl.minmaxcap(0, 14, preset_idx - 1)
+    # Out-of-range presets (> 15) give no config and are reported as an error.
+    return preset_idx - 1
 
 
 def _get_preset_distribution_mode(preset_idx):
@@ -1049,9 +1128,13 @@ def _validate_inputs():
     density_value = _validate_scalar("density", density_input, errors, minimum=0, allow_zero=True)
     random_seed_value = _validate_scalar("random_seed", _get_param("random_seed", 1.0), errors, minimum=0, allow_zero=True)
     preset_value = _validate_scalar("preset", _get_first_param(("preset", "Preset", "slider", "Slider"), -1), errors, minimum=-1, allow_zero=True)
-    max_overhang_value = _validate_scalar("max_overhang", _get_param("max_overhang", 0.0), errors, minimum=0, allow_zero=True)
-    generate_support_value = bool(_get_param("generate_support", False))
-    v_reverse_value = bool(_get_param("v_reverse", False))
+    max_overhang_raw = _get_param("max_overhang", None)
+    max_overhang_value = (
+        _validate_scalar("max_overhang", max_overhang_raw, errors, minimum=0, allow_zero=True)
+        if max_overhang_raw is not None else None
+    )
+    generate_support_value = _validate_bool("generate_support", _get_param("generate_support", False), errors)
+    v_reverse_value = _validate_bool("v_reverse", _get_param("v_reverse", False), errors)
 
     if max_overhang_value is not None and max_overhang_value >= 90.0:
         _report(
@@ -1059,6 +1142,26 @@ def _validate_inputs():
             gh.Kernel.GH_RuntimeMessageLevel.Error,
             errors,
         )
+
+    support_profile_value = None
+    try:
+        max_bridge_raw = _get_param("max_bridge", None)
+        max_overhang_pct_raw = _get_param("max_overhang_pct", None)
+        support_profile_value = sl.get_material_profile(
+            _get_param("material", sl.DEFAULT_MATERIAL),
+            max_overhang=max_overhang_value if max_overhang_value is not None and max_overhang_value < 90.0 else None,
+            max_bridge=io.to_float("max_bridge", max_bridge_raw) if max_bridge_raw is not None else None,
+            max_overhang_pct=io.to_float("max_overhang_pct", max_overhang_pct_raw) if max_overhang_pct_raw is not None else None,
+        )
+    except io.ValidationError as exc:
+        _report(str(exc), gh.Kernel.GH_RuntimeMessageLevel.Error, errors)
+    if max_overhang_value is None and support_profile_value is not None:
+        max_overhang_value = support_profile_value["max_overhang"]
+    bead_width_raw = _get_param("bead_width", None)
+    bead_width_value = (
+        _validate_scalar("bead_width", bead_width_raw, errors, minimum=0) if bead_width_raw is not None else None
+    )
+    show_support_value = _validate_bool("show_support", _get_param("show_support", False), errors)
 
     if gate_threshold_value is not None:
         gate_threshold_value = gl.minmaxcap(0.0, 1.0, gate_threshold_value)
@@ -1075,6 +1178,8 @@ def _validate_inputs():
         layers_value = int(layers_value)
     if num_u_value is not None:
         num_u_value = int(num_u_value)
+        if num_u_value < 1:
+            _report("num_u must be at least 1.", gh.Kernel.GH_RuntimeMessageLevel.Error, errors)
     if num_v_value is not None:
         num_v_value = int(num_v_value)
     if steps_value is not None:
@@ -1169,6 +1274,9 @@ def _validate_inputs():
         "preset": preset_value,
         "max_overhang": max_overhang_value,
         "generate_support": generate_support_value,
+        "support_profile": support_profile_value,
+        "bead_width": bead_width_value if bead_width_value is not None else nozzle_value,
+        "show_support": show_support_value,
         "param_config": param_config_value,
         "distribution_mode": distribution_mode_value,
     }
@@ -1208,11 +1316,16 @@ def _coerce_axis_value(axis, pt, uv):
 
 
 def _sample_guide_data(pt, front_srf, img):
-    """Sample normalized UV and optional RGB data at the closest point."""
+    """Sample normalized UV and optional RGB data at the closest point.
+
+    One closest-point search serves both: the image is read at the same face
+    and UV the gradients use (srflib.sample_surface_color picked the nearest
+    face of a Brep, while the gradients used the largest face).
+    """
     uv, _face, u_dom, v_dom = _closest_surface_data(front_srf, pt)
     u_norm = gl.invlerp(u_dom[0], u_dom[1], uv[0])
     v_norm = gl.invlerp(v_dom[0], v_dom[1], uv[1])
-    rgb = sample_surface_color(pt, front_srf, img) if img else None
+    rgb = image_color_at(img, u_norm, v_norm) if img else None
     return (u_norm, v_norm), rgb
 
 
@@ -1386,42 +1499,6 @@ def _resolve_opening_geometry(
     }
 
 
-def add_wall_opening(
-    pt,
-    front_crv,
-    back_srf,
-    back_plane,
-    width,
-    angle,
-    nozzle,
-    overlap,
-    disp_width=None,
-    division_points=0,
-    side_shift=0.0,
-    shift_balance=0.0,
-    skew_shift=0.0,
-    skew_t=0.0,
-    backface_reduction=0.0,
-):
-    """Create the standard row opening with side widths biased over step progress."""
-    return _resolve_opening_geometry(
-        pt,
-        front_crv,
-        back_srf,
-        back_plane,
-        width,
-        angle,
-        nozzle,
-        overlap,
-        disp_width,
-        division_points,
-        side_shift,
-        shift_balance,
-        skew_shift,
-        skew_t,
-        backface_reduction,
-    )["points"]
-
 
 def add_support_indent(pt, front_crv, axis_vector, width, disp_distance, full_depth, inner_edge_shift=0.0, inner_side=0):
     """Create a back-side support indentation from a propagated axis.
@@ -1502,6 +1579,7 @@ def build_curve_stacks(
     img=None,
     param_config=None,
     distribution_mode="grid",
+    guide_srf=None,
 ):
     """Slice both surfaces in +Z and build front/back rows.
 
@@ -1524,7 +1602,7 @@ def build_curve_stacks(
                 _sample_curve_points_by_target_distance(
                     front_curve,
                     div_dist,
-                    front_srf,
+                    guide_srf if guide_srf is not None else front_srf,
                     img,
                     param_config,
                 )
@@ -1565,11 +1643,11 @@ def build_regular_seed_stack(
     row_count = len(point_stack)
     opening_rows = set()
     bottom_margin_layers = max(2, int(seed_row_start))
-    row_shift = 0
     v_cursor = bottom_margin_layers
 
     while v_cursor < row_count:
         local_step = max(1, int(step_count))
+        row_shift = 0
         v_inc = int((v_scale - 1.0) * v_cursor)
         local_v = max(0, num_v + v_inc)
 
@@ -1584,21 +1662,18 @@ def build_regular_seed_stack(
                 row_params = _evaluate_opening_params(param_config, row_pt, uv, rgb)
                 row_steps.append(int(row_params["steps"]))
                 row_spacings.append(int(row_params["row_spacing"]))
-                row_shift = int(row_params["row_shift"])
+                if idx == len(row) // 2:
+                    # The shift of this row, from its middle sample (it used to be
+                    # the last sample of the last row, applied to every row).
+                    row_shift = int(row_params["row_shift"])
             if row_steps:
                 local_step = max(1, max(row_steps))
             if row_spacings:
                 local_v = max(local_v, max(0, max(row_spacings)))
 
         if _has_vertical_clearance(v_cursor, local_step, row_count, bottom_margin_layers):
-            opening_rows.add(v_cursor)
+            opening_rows.add(max(bottom_margin_layers, min(row_count - 1, v_cursor + row_shift)))
         v_cursor += local_step + local_v
-
-    if row_shift != 0:
-        opening_rows = {
-            max(bottom_margin_layers, min(row_count - 1, row_idx + row_shift))
-            for row_idx in opening_rows
-        }
 
     seed_stack = []
     if abs(u_shift) <= 1.0:
@@ -1630,9 +1705,24 @@ def _curve_param_from_normalized(curve, t_norm):
     return gl.lerp(domain[0], domain[1], t_norm)
 
 
-def _normalized_curve_parameter(curve, curve_param):
-    domain = rs.CurveDomain(curve)
-    return gl.invlerp(domain[0], domain[1], curve_param)
+def _carry_params(curve_stack, row_idx, param, count, direction=1):
+    """Curve parameters of one point carried row to row through the stack.
+
+    Each row has its own curve and domain, so a parameter of one row means
+    nothing on the next. The point is carried by closest point to where it
+    was on the previous row, which is where the printer stacks it.
+    Returns up to `count` parameters, for rows row_idx, row_idx + direction, ...
+    """
+    params = [param]
+    pt = rs.EvaluateCurve(curve_stack[row_idx], param)
+    for n in range(1, int(count)):
+        target_idx = row_idx + direction * n
+        if target_idx < 0 or target_idx >= len(curve_stack):
+            break
+        target_param = rs.CurveClosestPoint(curve_stack[target_idx], pt)
+        params.append(target_param)
+        pt = rs.EvaluateCurve(curve_stack[target_idx], target_param)
+    return params
 
 
 def _has_vertical_clearance(row_idx, step_count, row_count, bottom_margin_layers=2):
@@ -1644,12 +1734,31 @@ def _has_vertical_clearance(row_idx, step_count, row_count, bottom_margin_layers
     return row_idx + step_count <= row_count
 
 
-def _has_edge_clearance(curve, curve_param, opening_width):
+_CURVE_LENGTHS = {}
+
+
+def _curve_length(curve):
+    """Curve length, cached per curve (it was measured again for every candidate)."""
+    cached = _CURVE_LENGTHS.get(id(curve))
+    if cached is not None and cached[0] is curve:
+        return cached[1]
+    length = rs.CurveLength(curve)
+    _CURVE_LENGTHS[id(curve)] = (curve, length)
+    return length
+
+
+def _arc_length_to(curve, curve_param):
+    """Length along the curve from its start to `curve_param`."""
+    return rs.CurveLength(curve, sub_domain=(rs.CurveDomain(curve)[0], curve_param))
+
+
+def _has_edge_clearance(curve, curve_param, opening_width, arc_length=None):
     """Return True when an opening center is far enough from the curve ends."""
-    curve_length = rs.CurveLength(curve)
+    curve_length = _curve_length(curve)
     if curve_length is None:
         return False
-    arc_length = rs.CurveLength(curve, sub_domain=(rs.CurveDomain(curve)[0], curve_param))
+    if arc_length is None:
+        arc_length = _arc_length_to(curve, curve_param)
     if arc_length is None:
         return False
     margin = max(0.0, float(opening_width))
@@ -1691,7 +1800,8 @@ def build_random_seed_data(
             uv, rgb = _sample_guide_data(pt, front_srf, img)
             opening_params = _evaluate_opening_params(param_config, pt, uv, rgb)
             width_value = opening_params["width"]
-            if not _has_edge_clearance(curve, curve_param, width_value):
+            arc_length = _arc_length_to(curve, curve_param)
+            if not _has_edge_clearance(curve, curve_param, width_value, arc_length):
                 continue
             step_value = opening_params["steps"]
             if not _has_vertical_clearance(row_idx, step_value, row_count, bottom_margin_layers):
@@ -1714,7 +1824,7 @@ def build_random_seed_data(
                 {
                     "row": row_idx,
                     "param": curve_param,
-                    "arc": t_norm * curve_length,
+                    "arc": arc_length,
                     "width": width_value,
                     "angle": opening_params["angle"],
                     "steps": step_value,
@@ -1788,9 +1898,9 @@ def build_seed_opening_events(point_stack, curve_stack, seed_stack, front_srf, i
                 continue
             width = opening_params["width"]
             pt_param = rs.CurveClosestPoint(curve, pt)
-            if not _has_edge_clearance(curve, pt_param, width):
+            pt_arc = _arc_length_to(curve, pt_param)
+            if not _has_edge_clearance(curve, pt_param, width, pt_arc):
                 continue
-            pt_arc = rs.CurveLength(curve, sub_domain=(rs.CurveDomain(curve)[0], pt_param))
             if enforce_div_dist_spacing:
                 required_u_spacing = max(float(width), float(opening_params["div_dist"]))
             else:
@@ -1854,6 +1964,7 @@ def build_opening_events(curve_stack, random_seeds, nozzle, overlap):
     event_stack = [[] for _ in curve_stack]
 
     for seed in random_seeds:
+        row_params = _carry_params(curve_stack, seed["row"], seed["param"], seed["steps"])
         for n in range(seed["steps"]):
             row_idx = seed["row"] + n
             if row_idx >= len(event_stack):
@@ -1863,7 +1974,7 @@ def build_opening_events(curve_stack, random_seeds, nozzle, overlap):
                 continue
             event_stack[row_idx].append(
                 (
-                    seed["param"],
+                    row_params[n],
                     propagated,
                     seed["angle"],
                     seed["width"],
@@ -1897,6 +2008,7 @@ def build_opening_events_from_sources(curve_stack, source_event_stack, nozzle, o
                 skew_shift,
             ) = event
 
+            row_params = _carry_params(curve_stack, row_idx, event_param, step_count)
             for n in range(int(step_count)):
                 target_row_idx = row_idx + n
                 if target_row_idx >= len(event_stack):
@@ -1906,7 +2018,7 @@ def build_opening_events_from_sources(curve_stack, source_event_stack, nozzle, o
                     continue
                 event_stack[target_row_idx].append(
                     (
-                        event_param,
+                        row_params[n],
                         propagated,
                         angle,
                         disp_width,
@@ -1966,6 +2078,7 @@ def build_opening_contours(source_event_stack, curve_stack, back_srf, angle, noz
 
             before_pts = []
             after_pts = []
+            row_params = _carry_params(curve_stack, row_idx, event_param, step_count)
             for n in range(int(step_count)):
                 target_row_idx = row_idx + n
                 if target_row_idx >= len(curve_stack):
@@ -1975,7 +2088,7 @@ def build_opening_contours(source_event_stack, curve_stack, back_srf, angle, noz
                     continue
 
                 target_curve = curve_stack[target_row_idx]
-                event_pt = rs.EvaluateCurve(target_curve, event_param)
+                event_pt = rs.EvaluateCurve(target_curve, row_params[n])
                 geometry = _resolve_opening_geometry(
                     event_pt,
                     target_curve,
@@ -2067,8 +2180,10 @@ def build_support_events(curve_stack, back_curve_stack, back_srf, source_event_s
                     continue
 
                 source_param = rs.CurveClosestPoint(curve, support_pt)
-                source_t_norm = _normalized_curve_parameter(curve, source_param)
-                for layer_offset in range(1, row_idx + 1):
+                # Rows below, carried by closest point (was by normalised parameter,
+                # which drifts on rows with different parametrisation).
+                below_params = _carry_params(curve_stack, row_idx, source_param, row_idx + 1, direction=-1)
+                for layer_offset in range(1, len(below_params)):
                     disp_distance = initial_distance - reduction_per_layer * float(layer_offset - 1)
                     if disp_distance <= 1e-9:
                         break
@@ -2076,7 +2191,7 @@ def build_support_events(curve_stack, back_curve_stack, back_srf, source_event_s
                     target_row_idx = row_idx - layer_offset
                     target_front_curve = curve_stack[target_row_idx]
                     target_curve = back_curve_stack[target_row_idx]
-                    target_front_param = _curve_param_from_normalized(target_front_curve, source_t_norm)
+                    target_front_param = below_params[layer_offset]
                     target_front_pt = rs.EvaluateCurve(target_front_curve, target_front_param)
                     target_tangent = _vector3d(rs.VectorUnitize(rs.CurveTangent(target_front_curve, target_front_param)))
                     target_data = _offset_data_from_back_surface(
@@ -2253,17 +2368,6 @@ def build_back_output_points_from_supports(back_point_stack, back_curve_stack, s
     return output
 
 
-# Legacy closure path kept for reference. Not used in the current output.
-def build_closed_output(front_output, back_output):
-    """Connect front and back rows on one side only, leaving the opposite side open."""
-    open_layers = []
-    for layer_idx, row_pts in enumerate(front_output):
-        back_row = list(back_output[layer_idx])[::-1]
-        layer_pts = list(row_pts)
-        layer_pts.extend(back_row)
-        open_layers.append(layer_pts)
-    return open_layers
-
 
 def _point_at_polyline_distance(points, distance):
     """Interpolate a point at a cumulative distance along a point list."""
@@ -2364,7 +2468,7 @@ def build_gradient_preview(front_srf, img, param_config, opening_width, opening_
             u = gl.lerp(u_dom[0], u_dom[1], u_t)
             pt = preview_face.PointAt(u, v)
             uv = (u_t, v_t)
-            rgb = sample_surface_color(pt, front_srf, img) if img else None
+            rgb = image_color_at(img, u_t, v_t) if img else None
 
             if rgb is not None:
                 mesh_color = Color.FromArgb(int(rgb[0]), int(rgb[1]), int(rgb[2]))
@@ -2408,6 +2512,7 @@ def _run(validated):
         validated["img"],
         validated["param_config"],
         validated["distribution_mode"],
+        validated["guide_srf"],
     )
 
     if validated["distribution_mode"] == "grid":
@@ -2551,12 +2656,38 @@ def _run(validated):
         back_curve_stack,
         support_event_stack,
     )
+    layer_paths = build_open_back_gap_output(output, back_output, validated["nozzle"])
+    support_mesh, support_report = run_support_check(layer_paths, validated)
     return (
-        th.list_to_tree(build_open_back_gap_output(output, back_output, validated["nozzle"])),
+        th.list_to_tree(layer_paths),
         preview,
         seed_points,
         th.list_to_tree(opening_contours),
+        support_mesh,
+        support_report,
     )
+
+
+def run_support_check(layer_paths, validated):
+    """Overhang/bridge check of the printed rows (supportlib), as a quick warning.
+
+    Each row of `layer_paths` is one layer printed as one path. The summary is
+    a component warning when something is past the material limits, a remark
+    otherwise. Returns (coloured filament mesh or None, report lines).
+    """
+    try:
+        report = sl.analyze_support(layer_paths, validated["bead_width"], validated["support_profile"])
+    except Exception as exc:  # the toolpath stays usable when the check fails
+        _report("Support check failed: {}".format(exc))
+        return None, []
+    level = gh.Kernel.GH_RuntimeMessageLevel.Warning if report.issue_count else gh.Kernel.GH_RuntimeMessageLevel.Remark
+    _add_runtime_message(level, report.summary())
+    for warning in report.warnings:
+        _add_runtime_message(gh.Kernel.GH_RuntimeMessageLevel.Remark, warning)
+    mesh = None
+    if validated["show_support"]:
+        mesh = pl.support_filaments(layer_paths, report, validated["bead_width"], validated["layer_height"])
+    return mesh, report.report_lines()
 
 
 validated = _validate_inputs()
@@ -2566,9 +2697,11 @@ if validated is None:
     b = []
     c = []
     d = th.list_to_tree([])
+    e = None
+    f = []
     C = c
     D = d
 else:
-    a, b, c, d = _run(validated)
+    a, b, c, d, e, f = _run(validated)
     C = c
     D = d

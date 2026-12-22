@@ -135,7 +135,8 @@ gl`, not `from . import geometrylib` or `from libs import geometrylib`).
   `iolib` ← `geometrylib` ← `curvelib`, `srflib` ← `printlib`, `gcodelib`; `printlib`
   also imports `gcodelib` (for the shared `gcodeline`/flow logic) and `curvelib` (for
   `centercrv`, `curveselfintersection`). `beadlib` depends only on `iolib` (+ shapely)
-  and is imported lazily by `printlib.bead_footprint`. Keep this a DAG — `gcodelib.py` and
+  and is imported lazily by `printlib.bead_footprint`; `supportlib` depends only on `iolib`
+  and is imported lazily by `printlib.support_filaments`. Keep this a DAG — `gcodelib.py` and
   `kukalib.py` must never import `printlib.py` or `curvelib.py` back, or you'll create
   a cycle.
 
@@ -189,11 +190,12 @@ unless specifically asked to.
 | `iolib.py` | CSV/XLSX read/write **and** shared input validation (`ValidationError`, `report_issue`, `is_number`, `as_list`, `to_float`, `to_bool`, `to_colour`, `match_count`, `require_list`/`require_nonempty_list`, `validate_scalar`, `validate_type`). The only pure-CPython file. | No |
 | `geometrylib.py` | Interpolation (`lerp`, `lerp_bias`, `invlerp`, `remap`, `lerppts`, `value_at` for samples along a length, numbers or tuples), clamping (`minmaxcap`/`minmaxcaplist`), `bbox_bounds`, angle math (`shortestangle`, `absoluteangle`, `plane_to_abc`), `timestamp`, `normalize_pattern`, `flattenlist`, and `validate_input` (thin wrapper over `iolib.validate_type`). Leaf module — no other `libs/` dependency besides `iolib`. | Yes |
 | `curvelib.py` | Curve construction/measurement helpers: `centercrv`/`centercrv_dir`, `divide_crv_equal`, `bboxplanedomain`, `curveselfintersection`/`curveselfintersection2`, `sort_curves_z`, `spiralise`, `rounded_rectangle`, `offset_crv_both_sides`, `polyline_vertex_lengths`/`value_positions` (where per-point values sit along a curve), etc. Imports `geometrylib`, `iolib`. | Yes |
-| `printlib.py` | Print-path prep: `centerobject`, `leveltoplatform`, `selfclosestpt2`, `slice_brep_uniform` (older `rs.AddSrfContourCrvs`-based slicer, currently unused by any script), `stack_curves_by_pattern`, `materialestimation` (FFF/3DCP volume-from-length estimate), `bead_footprint` (Rhino adapter for `beadlib`: curves/GUIDs in the layer plane -> planar Breps, outlines, areas and optional island Breps per branch; bead width from `machine_settings/` via `gcodelib.load_machine_properties` when not given). `gcodeline` here is a **thin re-export of `gcodelib.gcodeline`** — kept only because `ultimaker_standalone.py` still calls `pl.gcodeline`. Imports `curvelib`, `geometrylib`, `gcodelib`, `iolib`. | Yes |
+| `printlib.py` | Print-path prep: `centerobject`, `leveltoplatform`, `selfclosestpt2`, `slice_brep_uniform` (older `rs.AddSrfContourCrvs`-based slicer, currently unused by any script), `stack_curves_by_pattern`, `materialestimation` (FFF/3DCP volume-from-length estimate), `support_filaments` (Rhino side of `supportlib`: one box per segment, bead width x layer height, vertex-coloured by support class; imports `supportlib` locally), `bead_footprint` (Rhino adapter for `beadlib`: curves/GUIDs in the layer plane -> planar Breps, outlines, areas and optional island Breps per branch; bead width from `machine_settings/` via `gcodelib.load_machine_properties` when not given). `gcodeline` here is a **thin re-export of `gcodelib.gcodeline`** — kept only because `ultimaker_standalone.py` still calls `pl.gcodeline`. Imports `curvelib`, `geometrylib`, `gcodelib`, `iolib`. | Yes |
 | `gcodelib.py` | The shared, machine-agnostic G-code module (rebuilt — see §4). Machine-profile abstraction (`load_machine_properties`, `is_within_build_volume` — supports both rectangular `x/y/z` and radial/delta `r/h` build volumes), `calculate_flow` (canonical formula), `gcodeline`/`travel_move`/`print_move`/`retract`/`unretract`, `purge_duplicate_points`/`purge_collinear_points`/`center_points_to_origin`, `curve_to_polyline_points`/`curve_to_points`, `build_header`, `save_gcode_file`, and a `GCodeLib` class wrapping the stateful per-run workflow (`get_part_dims`, `check_print`, `add_header`, `save`). Imports `geometrylib`, `iolib`. | Yes |
 | `kukalib.py` | `KukaKRL` class: KRL program assembly (`krl_header`; motions `ptp`, `ptp_pose` (Cartesian, S/T), `ptp_rel`, `lin`, `lin_rel` (#BASE/#TOOL, rotations), `circ`/`circ_rel` (CA), a `start_spline`/`spl`/`slin`/`scirc`/`end_spline` block; settings `set_velocity`, `set_acceleration`, `set_approximation`, `set_orientation_mode`, `set_ptp_velocity`/`set_ptp_acceleration`; `set_output`, `wait`, fold/comment helpers), tool/base/velocity validation (delegates to `iolib.validate_scalar`), safe filename truncation on write (`write_file`). Module functions `pose`/`poses`/`arc_poses` turn Rhino planes, points and arcs (duck-typed, ids via a lazy `rhinoscriptsyntax` import) into the `(X, Y, Z, A, B, C)` tuples the motions take; `abc_from_axes`/`axes_from_abc` are the KUKA ZYX angle maths. Imports `iolib`. | No (pure string assembly + file I/O; importable and tested headless with stand-in Rhino objects) |
 | `beadlib.py` | Printed-filament footprint from toolpath centrelines: `BeadOptions` (`bead_width`, `corner_style`, `end_cap`, `corner_blend`, `corner_bulge`, `corner_mitre`, `fuse_gap`, `union`, `tolerance`), the `CORNERS` registry with `register_corner` (`round`, `mitre`, `bevel`, `blend`, `bulge`), `sweep_constant`/`sweep_variable`, `fillet_polyline`, `densify`, `turn_angles`/`windowed_turn`, `footprint`, `islands` (regions enclosed by the bead), `close_gaps`, `rings`, `width_from_flow`. The footprint is a disc sweep of the whole polyline (shapely/GEOS buffer), never a two-sided offset. Imports `iolib` and shapely only. | No (tested headless in `tests/test_beadlib.py`) |
-| `srflib.py` | Image/surface sampling and pattern generation: `sample_surface_color`, `closest_srf`, `remap_rgb_channels`, `evaluate_parameter` (fixed/image/gradient sourcing — see §5 for a **known gap**), `get_division_parameters`, `build_alternating_polylines`, `generate_pattern_stack`, `build_gradient_pattern`/`build_stack_pattern` (share a private `_gradient_factor` helper), colour gradients `gradient_colour`/`argb_to_color` (ARGB tuples from `iolib.to_colour`). Imports `geometrylib`, `iolib`. | Yes |
+| `supportlib.py` | Overhang/bridge/unsupported check of layered toolpaths, a Python port of gcode-review's `src/analysis/support.ts` + `materials.ts` (keep the two in step: same profile ids and values, same classes, same colours). `MATERIAL_PROFILES` (concrete default: 20 deg, bridge 0, unsupported 5 mm), `get_material_profile` (overrides, optional `max_overhang_pct` limit), `analyze_support(layers, bead_width, profile)` -> `SupportReport` (`classes` nested like the input, `groups`, `stats` incl. `max_overhang_pct`, `warnings`, `summary()`, `report_lines()`), `CLASS_COLORS`. Pure Python + `iolib`. | No (tested headless in `tests/test_supportlib.py`) |
+| `srflib.py` | Image/surface sampling and pattern generation: `sample_surface_color`, `image_color_at` (image colour at a normalised UV, for callers that already did the closest-point search), `closest_srf`, `remap_rgb_channels`, `evaluate_parameter` (fixed/image/gradient sourcing — see §5 for a **known gap**), `get_division_parameters`, `build_alternating_polylines`, `generate_pattern_stack`, `build_gradient_pattern`/`build_stack_pattern` (share a private `_gradient_factor` helper), colour gradients `gradient_colour`/`argb_to_color` (ARGB tuples from `iolib.to_colour`). Imports `geometrylib`, `iolib`. | Yes |
 
 `libs/__init__.py` only re-exports `iolib`'s public names (CSV/XLSX + validation) —
 it is **not** used as an import path by any script (see §2.3); treat it as documentation
@@ -565,6 +567,33 @@ install via `# r:`).
 - Headless-checked with stub `rhinoscriptsyntax` (all modes, per-point/per-curve/single
   mixing values, cleaning, out-of-volume report, file save). Needs a GH run and a dry run
   on the printer.
+
+### 2026-12-21 — sampled_freeform_triangles review, overhang/bridge check
+
+- New `libs/supportlib.py` (+ `tests/test_supportlib.py`, 14 tests, plain CPython): port of
+  gcode-review's support analysis, same concrete limits (20 deg, bridge 0 mm, unsupported 5 mm;
+  the one cementitious corbelling figure found was 17.5 deg, Appl. Sci. 2024 14(17) 7800). Adds the
+  overhang as % of the bead width per layer, and an optional `max_overhang_pct` limit. Paths that
+  join end to start are one bead; a jump is a travel.
+- `printlib.support_filaments`: coloured filament mesh for a report. `srflib.image_color_at`:
+  image colour at a normalised UV; `sample_surface_color` now calls it (same pixels).
+- `scripts/sampled_freeform_triangles.py`: new optional inputs `material`, `bead_width`,
+  `max_bridge`, `max_overhang_pct`, `show_support`; outputs `e` (filaments), `f` (report). The check
+  runs on output `a` every solve (warning when past the limits, remark otherwise).
+  `max_overhang` is both the support taper and the check limit; unconnected it is the
+  material's value (was 0, or an error).
+- Fixes (output changes, re-run in GH): openings and supports are carried row to row by
+  closest point (the raw/normalised parameter of the source row was reused on other curves);
+  unconnected inputs fall back to defaults (were None -> "must be a number"); numbers and
+  booleans from Panel text (`bool("False")` was True); div_dist gradient sampled on
+  `guide_srf` like every other parameter; image colour read at the same face/UV as the
+  gradients; `row_shift` per opening row (was the last sample's value for all rows); points
+  spaced by arc length (were by parameter); random-seed spacing by real arc length; preset
+  > 15 is an error (was clamped to 14); `num_u` < 1 and x/y/z gradients without `domain` are
+  validation errors. Perf: largest Brep face and curve lengths cached, one closest-point search per
+  guide sample. Removed unused `add_wall_opening`, `build_closed_output`.
+- Headless: supportlib tests, a synthetic concrete wall with a tapered opening (sides 43.9 deg
+  as computed by hand), script helpers against stub Rhino modules. Needs a GH run.
 
 ### 2026-12-22 — filament mesh colours and thickness per point
 
