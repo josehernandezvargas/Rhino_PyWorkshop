@@ -28,28 +28,36 @@ Inputs:
     steps: Default propagation depth in layers.
     opening_width: Default opening width.
     angle: Opening angle in degrees.
-    nozzle/N: Nozzle width used to compute the overlap stand-off.
+    nozzle: Nozzle width used to compute the overlap stand-off (an input
+        named N is accepted too).
     overlap: Overlap ratio as 0..1 or 0..100 percent.
     max_overhang: Maximum overhang angle in degrees from vertical. Drives the
         back-side support taper and is the limit of the overhang check.
         Not connected: the material's value (concrete 20).
     preset: `0` disables presets and keeps the regular grid distribution.
 
-Optional GH inputs:
+Optional inputs:
     param_config: Dict configuring surface-driven parameters.
     gate_threshold: Legacy threshold input kept for backward compatibility.
     density: Normalized 0..1 global multiplier for appearance density.
     backface_reduction: Normalized 0..1 blend between constant and tapered back face.
     u_shift, v_shift, u_scale, v_scale, v_reverse, opening_scale:
         Same modulation inputs as the existing triangular script.
+    row_shift: Rows to shift the regular opening rows by (default 0).
+    seed_row_start: Rows kept free of openings at the bottom (default 5).
+    division_points, side_shift, shift_balance, skew_shift: Opening profile
+        modifiers (default 0).
+    random_seed: Seed of the random distribution (default 1).
+    generate_support: True adds the back-side support indents below the
+        openings (default False). Not related to `e`.
     material: Material profile for the overhang/bridge check (supportlib):
         concrete (default), clay, pla, abs, nylon, or a name such as "mortar".
     bead_width: Printed bead width for the check. Default: nozzle.
     max_bridge: Override of the material's longest bridge in mm (concrete 0).
     max_overhang_pct: Optional second overhang limit: edge step per layer as
         % of the bead width (e.g. 15). Not connected: angle limit only.
-    show_support: True builds the coloured filament preview `e` (slower).
-        The check itself and its warning always run.
+    show_support: Builds the coloured filament preview `e` (default True;
+        False skips the mesh). The check and its warning always run.
 
 Outputs:
     a: Grasshopper tree of open polyline point rows.
@@ -1153,7 +1161,7 @@ def _validate_inputs():
     bead_width_value = (
         _validate_scalar("bead_width", bead_width_raw, errors, minimum=0) if bead_width_raw is not None else None
     )
-    show_support_value = _validate_bool("show_support", _get_param("show_support", False), errors)
+    show_support_value = _validate_bool("show_support", _get_param("show_support", True), errors)
 
     if gate_threshold_value is not None:
         gate_threshold_value = gl.minmaxcap(0.0, 1.0, gate_threshold_value)
