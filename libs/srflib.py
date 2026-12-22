@@ -1,7 +1,7 @@
 import Rhino
 import rhinoscriptsyntax as rs
 import System
-from System.Drawing import Bitmap
+from System.Drawing import Bitmap, Color
 from itertools import cycle
 import geometrylib as gl
 import iolib as io
@@ -360,3 +360,30 @@ def build_stack_pattern(crvs, mode='gradient', sequence=None, gradient_mode='lin
 
     # 'gradient' mode is exactly build_gradient_pattern; keep one implementation.
     return build_gradient_pattern(crvs, gradient_mode, min_val, max_val)
+
+
+# ---------------------------------------------------------------------------
+# Colour gradients (colours as (A, R, G, B) tuples, see iolib.to_colour)
+# ---------------------------------------------------------------------------
+
+def gradient_colour(stops, t):
+    """Colour at t (0..1) on a list of evenly spaced colour stops.
+
+    stops: (A, R, G, B) tuples, the first at t = 0 and the last at t = 1
+    (two stops give a plain blend between two colours). t is clamped to 0..1.
+    Channels are blended linearly. Returns an (A, R, G, B) tuple of ints.
+    """
+    if not stops:
+        raise io.ValidationError("gradient_colour needs at least one colour stop.")
+    t = gl.minmaxcap(0.0, 1.0, float(t))
+    if len(stops) == 1:
+        return tuple(int(c) for c in stops[0])
+    pos = t * (len(stops) - 1)
+    i = min(int(pos), len(stops) - 2)
+    f = pos - i
+    return tuple(int(round(gl.lerp(a, b, f))) for a, b in zip(stops[i], stops[i + 1]))
+
+
+def argb_to_color(argb):
+    """(A, R, G, B) tuple -> System.Drawing.Color (for mesh vertex colours, previews)."""
+    return Color.FromArgb(*[int(c) for c in argb])
