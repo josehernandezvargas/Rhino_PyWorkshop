@@ -5,24 +5,40 @@ import scriptcontext as sc
 import rhinoscriptsyntax as rs
 import math
 
+import curvelib as cl
+import geometrylib as gl
+import iolib as io
+import srflib as sl
+
 # GH Python inputs:
 curve: rg.Curve               # rail for sweep
-width: float                  # filament width
-height: float                 # filament height
+width: float                  # filament width: 1 value, or 1 per polyline vertex (list access)
+height: float                 # filament height: 1 value, or 1 per polyline vertex (list access)
 subdivs: float                # corner subdivisions (will be forced to int)
 section_tolerance: float      # max deviation tolerance for curve sampling
 closed: bool                  # close loft
 caps: int                     # 0 = none, 1 = flat end caps
+# colours: list[Color]        # optional, list access: 1 colour, or 1 per polyline
+#                             #   vertex, in any format iolib.to_colour reads.
+#                             #   Not connected: mesh without colours, as before.
+#
+# Per-vertex values (width, height, colours) sit on the vertices when the curve
+# is a polyline with one value per vertex (a closed polyline may leave out its
+# repeated end vertex); any other count is spread evenly along the curve (remark
+# on the component). Between vertices they are blended linearly. Build the
+# curve and lists with filament_points.py; mixing values become colours with
+# mixing_colours.py.
 
 # Output:
-# a: rg.Mesh (filament sweep mesh)
+# a: rg.Mesh (filament sweep mesh, with vertex colours when colours is connected)
 
 # --------------------- MeshLoft (inlined) ---------------------
 class MeshLoft:
-    def __init__(self, polylines, close_loft=False, cap_loft=0):
+    def __init__(self, polylines, close_loft=False, cap_loft=0, colours=None):
         self.polylines = polylines
         self.close_loft = close_loft
         self.cap_loft = cap_loft
+        self.colours = colours  # optional: one System.Drawing.Color per polyline
         self.mesh = self._build_mesh()
 
     def _build_mesh(self):
@@ -45,10 +61,17 @@ class MeshLoft:
             mesh.Vertices.Add(v)
         for f in faces:
             mesh.Faces.AddFace(*f)
+        if self.colours:
+            for pl, colour in zip(self.polylines, self.colours):
+                for _ in range(len(pl)):
+                    mesh.VertexColors.Add(colour)
         if self.cap_loft:
             # flat caps
-            for pl in (self.polylines[0], self.polylines[-1]):
+            for pl, colour_idx in ((self.polylines[0], 0), (self.polylines[-1], -1)):
                 cap_mesh = rg.Mesh.CreateFromClosedPolyline(pl)
+                if self.colours and cap_mesh is not None:
+                    # cap takes the colour of its end section
+                    cap_mesh.VertexColors.CreateMonotoneMesh(self.colours[colour_idx])
                 mesh.Append(cap_mesh)
         mesh.Normals.ComputeNormals()
         mesh.Compact()
@@ -122,6 +145,43 @@ def sample_frames(crv, tol):
         frames.append(frame)
     return frames
 
+# --------------------- Per-vertex values ---------------------
+# PROMOTE TO LIBS (to evaluate): local helpers, suggested destination in brackets.
+
+def _opt(var, default):
+    """Value of an optional GH input, default when missing or not connected.
+    Same helper as duet3d_delta._opt. [iolib]"""
+    value = globals().get(var)
+    return default if value is None or value == "" else value
+
+
+def frame_lengths(crv, frames):
+    """Curve length at the origin of each frame. [curvelib]"""
+    t0 = crv.Domain.T0
+    lengths = []
+    for frame in frames:
+        ok, param = crv.ClosestPoint(frame.Origin)
+        lengths.append(crv.GetLength(rg.Interval(t0, param)) if param > t0 else 0.0)
+    return lengths
+
+
+def per_section(name, values, crv, lengths):
+    """Per-vertex values -> one value per section (at the given curve lengths),
+    or None when there are no values. [curvelib]"""
+    if not values:
+        return None
+    if len(values) == 1:
+        return [values[0]] * len(lengths)
+    vertex_lengths = cl.polyline_vertex_lengths(crv)
+    positions, matched = cl.value_positions(len(values), crv.GetLength(),
+                                            vertex_lengths, crv.IsClosed)
+    if vertex_lengths and not matched:
+        io.report_issue(
+            "{} has {} values but the polyline has {} vertices: values spread "
+            "evenly along the curve.".format(name, len(values), len(vertex_lengths)),
+            level="remark", component=ghenv.Component)
+    return [gl.value_at(positions, values, l) for l in lengths]
+
 # --------------------- Main ---------------------
 
 def main():
@@ -129,16 +189,32 @@ def main():
     if not crv:
         raise ValueError("Invalid curve input")
     fillet_count = int(subdivs)
-    profile = create_rounded_rectangle(width, height, fillet_count)
+    widths = [io.to_float("width", w) for w in io.as_list(width) if w is not None]
+    heights = [io.to_float("height", h) for h in io.as_list(height) if h is not None]
+    if not widths or not heights:
+        raise ValueError("width and height need at least one value")
+    colour_values = [io.to_colour("colours", c)
+                     for c in io.as_list(_opt("colours", None)) if c is not None and c != ""]
     frames = sample_frames(crv, section_tolerance)
+    lengths = frame_lengths(crv, frames) if len(widths) > 1 or len(heights) > 1 or colour_values else []
+    if len(widths) == 1 and len(heights) == 1:
+        # constant section, as before
+        profiles = [create_rounded_rectangle(widths[0], heights[0], fillet_count)] * len(frames)
+    else:
+        profiles = [create_rounded_rectangle(w, h, fillet_count) for w, h in
+                    zip(per_section("width", widths, crv, lengths),
+                        per_section("height", heights, crv, lengths))]
+    colours = per_section("colours", colour_values, crv, lengths)
+    if colours:
+        colours = [sl.argb_to_color([round(c) for c in argb]) for argb in colours]
     # orient sections
     sections = []
-    for frame in frames:
+    for frame, profile in zip(frames, profiles):
         pl = rg.Polyline(profile)
         pl.Transform(rg.Transform.PlaneToPlane(rg.Plane.WorldXY, frame))
         sections.append(pl)
     # mesh loft
-    loft = MeshLoft(sections, close_loft=closed, cap_loft=caps)
+    loft = MeshLoft(sections, close_loft=closed, cap_loft=caps, colours=colours)
     return loft.mesh
 
 # execute and output

@@ -1,3 +1,4 @@
+import bisect
 import math
 import Rhino
 import rhinoscriptsyntax as rs
@@ -60,6 +61,31 @@ def minmaxcap(lo, hi, t):
     """Clamps a value between two limits"""
     newitem = min(hi, max(lo, t))
     return(newitem)
+
+
+def value_at(positions, values, x):
+    """Value at x from values sampled at increasing positions.
+
+    Linear between the two neighbouring samples and held at the ends. A value
+    may be a number or a tuple of numbers (e.g. an (A, R, G, B) colour), which
+    is blended per element; tuples come back as tuples of floats.
+    positions and values must have the same length (at least 1).
+    """
+    if len(positions) != len(values) or not values:
+        raise io.ValidationError("value_at needs as many positions as values (at least 1).")
+    if len(values) == 1 or x <= positions[0]:
+        return values[0]
+    if x >= positions[-1]:
+        return values[-1]
+    i = bisect.bisect_right(positions, x) - 1
+    span = positions[i + 1] - positions[i]
+    if span <= 0:
+        return values[i + 1]
+    t = (x - positions[i]) / span
+    a, b = values[i], values[i + 1]
+    if isinstance(a, (tuple, list)):
+        return tuple(lerp(ca, cb, t) for ca, cb in zip(a, b))
+    return lerp(a, b, t)
 
 
 def bbox_bounds(geometry):

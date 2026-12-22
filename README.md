@@ -93,7 +93,9 @@ The libraries form a DAG: `iolib` <- `geometrylib` <- `curvelib`, `srflib`, `gco
 | `spiraliser.py` | Turns a stack of planar polylines into one continuous spiral (optional fade-out lap). |
 | `adaptive_slicing.py` | Computes adaptive layer heights from the overhang angle of a Brep. |
 | `img_projection.py` | Displaces points along a surface normal by the luminance of a projected image. |
-| `filament_mesh.py` | Sweeps a rounded-rectangle section along a curve into a mesh (filament preview). |
+| `filament_mesh.py` | Sweeps a rounded-rectangle section along a curve into a mesh (filament preview). `width`/`height` take 1 value or 1 per polyline vertex; optional `colours` (1 or 1 per vertex) gives vertex colours. |
+| `filament_points.py` | Points + optional per-point `width`, `height`, `colours` -> polyline `curve` and per-vertex lists for `filament_mesh.py` (repeated points merged). |
+| `mixing_colours.py` | Mixing values 0..1 (0 = E1, 1 = E2) -> one colour per value between `colour_0` and `colour_1`, for the `colours` input of `filament_points.py`/`filament_mesh.py`. |
 | `bead_footprint.py` | Planar surfaces of the printed filament for the toolpath curves of one layer (`curve`), with corner types (`corner_style`, `corner_blend`, `corner_bulge`, `corner_mitre`), end caps, bead fusing, the bead width optionally read from a machine profile (`machine`), and an optional `islands` output with the regions enclosed by the bead. |
 
 ## Machine settings
