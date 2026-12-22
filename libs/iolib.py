@@ -276,6 +276,24 @@ def to_colour(name: str, value: Any) -> tuple:
     return tuple(nums)
 
 
+def match_count(name: str, values: Any, count: int) -> list:
+    """Per-item input -> a list of exactly count values.
+
+    One value is repeated count times; count values are returned as a list;
+    an empty input gives []; any other length raises ValidationError naming
+    the input. Use it for GH inputs that take "one value or one per point".
+    """
+    items = as_list(values)
+    if not items:
+        return []
+    if len(items) == 1:
+        return items * count
+    if len(items) == count:
+        return items
+    raise ValidationError("{} has {} values: give 1 or one per point ({}).".format(
+        name, len(items), count))
+
+
 def require_list(name: str, value: Any) -> list | tuple:
     """Ensure value is a list/tuple and return it, else raise ValidationError."""
     if value is None or not isinstance(value, (list, tuple)):

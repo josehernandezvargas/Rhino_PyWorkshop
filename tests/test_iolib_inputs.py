@@ -1,7 +1,7 @@
 # coding: utf-8
-"""Headless tests for iolib.to_colour (plain CPython, no Rhino).
+"""Headless tests for iolib.to_colour and iolib.match_count (plain CPython, no Rhino).
 
-Run from the repo root:  python tests/test_iolib_colour.py   (or: python -m pytest -q tests)
+Run from the repo root:  python tests/test_iolib_inputs.py   (or: python -m pytest -q tests)
 """
 import os
 import sys
@@ -51,6 +51,18 @@ def test_invalid():
     for bad in (None, True, "#12345", "#GGGGGG", "1,2", "a,b,c", (300, 0, 0),
                 (-1, 0, 0), (1, 2), object(), "notacolour"):
         assert raises(bad), bad
+
+
+def test_match_count():
+    assert io.match_count("w", None, 3) == []
+    assert io.match_count("w", 2.0, 3) == [2.0, 2.0, 2.0]
+    assert io.match_count("w", [1, 2, 3], 3) == [1, 2, 3]
+    try:
+        io.match_count("w", [1, 2], 3)
+    except io.ValidationError as exc:
+        assert "w has 2 values" in str(exc)
+    else:
+        raise AssertionError("no error")
 
 
 if __name__ == "__main__":

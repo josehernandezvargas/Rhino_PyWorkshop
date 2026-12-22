@@ -390,3 +390,42 @@ def offset_crv_both_sides(crv, offset_distance, style=1, cap_style=1):
         end_cap = rs.AddPolyline([rs.CurveEndPoint(left_offset), rs.CurveStartPoint(cap_line_end), rs.CurveEndPoint(cap_line_end), rs.CurveEndPoint(right_offset)])
 
     return (rs.JoinCurves([left_offset, end_cap, right_offset, start_cap]))
+
+
+def polyline_vertex_lengths(crv):
+    """Length along the curve of each vertex when crv is a polyline, else None.
+
+    crv: curve GUID or geometry. Returns a list starting at 0.0, one entry per
+    polyline vertex (a closed polyline includes its repeated end vertex).
+    """
+    curve = rs.coercecurve(crv)
+    if curve is None:
+        raise io.ValidationError("crv is not a valid curve.")
+    ok, pline = curve.TryGetPolyline()
+    if not ok:
+        return None
+    lengths = [0.0]
+    for i in range(1, pline.Count):
+        lengths.append(lengths[-1] + pline[i - 1].DistanceTo(pline[i]))
+    return lengths
+
+
+def value_positions(n_values, total_length, vertex_lengths=None, closed=False):
+    """Length along a curve at which each of n_values per-point values sits.
+
+    When vertex_lengths (from polyline_vertex_lengths) has one entry per value,
+    the values sit on the vertices; a closed polyline may leave out the value of
+    its repeated end vertex. Otherwise the values are spread evenly from 0 to
+    total_length, as points of an equal division would be.
+    Returns (positions, matched): matched is True when the vertices were used.
+    """
+    io.validate_scalar("n_values", n_values, min_value=1)
+    if vertex_lengths:
+        if n_values == len(vertex_lengths):
+            return list(vertex_lengths), True
+        if closed and n_values == len(vertex_lengths) - 1:
+            return list(vertex_lengths[:-1]), True
+    if n_values == 1:
+        return [0.0], False
+    step = total_length / float(n_values - 1)
+    return [i * step for i in range(n_values)], False

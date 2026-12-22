@@ -4,40 +4,33 @@ import Rhino.Geometry as rg
 import scriptcontext as sc
 import rhinoscriptsyntax as rs
 import math
-import bisect
 
+import curvelib as cl
 import geometrylib as gl
 import iolib as io
 import srflib as sl
 
 # GH Python inputs:
 curve: rg.Curve               # rail for sweep
-width: float                  # filament width
-height: float                 # filament height
+width: float                  # filament width: 1 value, or 1 per polyline vertex (list access)
+height: float                 # filament height: 1 value, or 1 per polyline vertex (list access)
 subdivs: float                # corner subdivisions (will be forced to int)
 section_tolerance: float      # max deviation tolerance for curve sampling
 closed: bool                  # close loft
 caps: int                     # 0 = none, 1 = flat end caps
-# Optional inputs (mixing colour preview, see the section below):
-# mixing_value: list[float]   # list access. 0..1 per toolpath point, 0 = 100 % E1,
-#                             #   1 = 100 % E2 (as duet3d_delta.py). Not connected:
-#                             #   plain mesh without colours, as before.
-# colour_0: Color             # colour for 0 (E1). Default dodger blue.
-# colour_1: Color             # colour for 1 (E2). Default tomato.
-#                             #   Any format iolib.to_colour accepts (GH colour,
-#                             #   "r,g,b", "#rrggbb", a colour name, ...).
+# colours: list[Color]        # optional, list access: 1 colour, or 1 per polyline
+#                             #   vertex, in any format iolib.to_colour reads.
+#                             #   Not connected: mesh without colours, as before.
+#
+# Per-vertex values (width, height, colours) sit on the vertices when the curve
+# is a polyline with one value per vertex (a closed polyline may leave out its
+# repeated end vertex); any other count is spread evenly along the curve (remark
+# on the component). Between vertices they are blended linearly. Build the
+# curve and lists with filament_points.py; mixing values become colours with
+# mixing_colours.py.
 
 # Output:
-# a: rg.Mesh (filament sweep mesh, with vertex colours when mixing_value is connected)
-#
-# Mixing values and toolpath points: 1 value colours the whole filament; when
-# the curve is a polyline with one value per vertex (a closed polyline may
-# leave out the repeated end vertex) each value sits on its vertex; any other
-# count is spread evenly along the curve (remark on the component). Colours
-# are blended linearly between points; values outside 0..1 are clamped.
-
-DEFAULT_COLOUR_0 = (255, 30, 144, 255)   # ARGB, dodger blue: 100 % E1
-DEFAULT_COLOUR_1 = (255, 255, 99, 71)    # ARGB, tomato: 100 % E2
+# a: rg.Mesh (filament sweep mesh, with vertex colours when colours is connected)
 
 # --------------------- MeshLoft (inlined) ---------------------
 class MeshLoft:
@@ -152,54 +145,14 @@ def sample_frames(crv, tol):
         frames.append(frame)
     return frames
 
-# --------------------- Mixing colours ---------------------
-# PROMOTE TO LIBS (to evaluate): helpers below are local for now; suggested
-# destination in brackets.
+# --------------------- Per-vertex values ---------------------
+# PROMOTE TO LIBS (to evaluate): local helpers, suggested destination in brackets.
 
 def _opt(var, default):
     """Value of an optional GH input, default when missing or not connected.
     Same helper as duet3d_delta._opt. [iolib]"""
     value = globals().get(var)
     return default if value is None or value == "" else value
-
-
-def polyline_vertex_lengths(crv):
-    """Cumulative vertex lengths when crv is a polyline, else None. [curvelib]"""
-    ok, pline = crv.TryGetPolyline()
-    if not ok:
-        return None
-    lengths = [0.0]
-    for i in range(1, pline.Count):
-        lengths.append(lengths[-1] + pline[i - 1].DistanceTo(pline[i]))
-    return lengths
-
-
-def value_positions(n_values, total_length, vertex_lengths=None, closed_crv=False):
-    """Curve length of each mixing value: on the polyline vertices when the
-    count matches, else evenly spread. Returns (positions, matched). [curvelib]"""
-    if vertex_lengths:
-        if n_values == len(vertex_lengths):
-            return list(vertex_lengths), True
-        # closed polyline given without the repeated end vertex
-        if closed_crv and n_values == len(vertex_lengths) - 1:
-            return list(vertex_lengths[:-1]), True
-    if n_values == 1:
-        return [0.0], False
-    step = total_length / float(n_values - 1)
-    return [i * step for i in range(n_values)], False
-
-
-def value_at(positions, values, length):
-    """Value at a curve length, linear between neighbouring points. [geometrylib]"""
-    if len(values) == 1 or length <= positions[0]:
-        return values[0]
-    if length >= positions[-1]:
-        return values[-1]
-    i = bisect.bisect_right(positions, length) - 1
-    span = positions[i + 1] - positions[i]
-    if span <= 0:
-        return values[i + 1]
-    return gl.lerp(values[i], values[i + 1], (length - positions[i]) / span)
 
 
 def frame_lengths(crv, frames):
@@ -212,30 +165,22 @@ def frame_lengths(crv, frames):
     return lengths
 
 
-def section_colours(crv, frames):
-    """One System.Drawing.Color per section from the optional mixing inputs,
-    or None when mixing_value is not connected."""
-    component = ghenv.Component
-    values = [io.to_float("mixing_value", v)
-              for v in io.as_list(_opt("mixing_value", None)) if v is not None]
+def per_section(name, values, crv, lengths):
+    """Per-vertex values -> one value per section (at the given curve lengths),
+    or None when there are no values. [curvelib]"""
     if not values:
         return None
-    if any(v < 0 or v > 1 for v in values):
-        io.report_issue("mixing_value outside 0..1 was clamped.",
-                        level="warning", component=component)
-    values = [gl.minmaxcap(0.0, 1.0, v) for v in values]
-    vertex_lengths = polyline_vertex_lengths(crv)
-    positions, matched = value_positions(len(values), crv.GetLength(),
-                                         vertex_lengths, crv.IsClosed)
-    if vertex_lengths and not matched and len(values) > 1:
+    if len(values) == 1:
+        return [values[0]] * len(lengths)
+    vertex_lengths = cl.polyline_vertex_lengths(crv)
+    positions, matched = cl.value_positions(len(values), crv.GetLength(),
+                                            vertex_lengths, crv.IsClosed)
+    if vertex_lengths and not matched:
         io.report_issue(
-            "mixing_value has {} values but the polyline has {} vertices: "
-            "values spread evenly along the curve.".format(len(values), len(vertex_lengths)),
-            level="remark", component=component)
-    stops = [io.to_colour("colour_0", _opt("colour_0", DEFAULT_COLOUR_0)),
-             io.to_colour("colour_1", _opt("colour_1", DEFAULT_COLOUR_1))]
-    return [sl.argb_to_color(sl.gradient_colour(stops, value_at(positions, values, l)))
-            for l in frame_lengths(crv, frames)]
+            "{} has {} values but the polyline has {} vertices: values spread "
+            "evenly along the curve.".format(name, len(values), len(vertex_lengths)),
+            level="remark", component=ghenv.Component)
+    return [gl.value_at(positions, values, l) for l in lengths]
 
 # --------------------- Main ---------------------
 
@@ -244,16 +189,30 @@ def main():
     if not crv:
         raise ValueError("Invalid curve input")
     fillet_count = int(subdivs)
-    profile = create_rounded_rectangle(width, height, fillet_count)
+    widths = [io.to_float("width", w) for w in io.as_list(width) if w is not None]
+    heights = [io.to_float("height", h) for h in io.as_list(height) if h is not None]
+    if not widths or not heights:
+        raise ValueError("width and height need at least one value")
+    colour_values = [io.to_colour("colours", c)
+                     for c in io.as_list(_opt("colours", None)) if c is not None and c != ""]
     frames = sample_frames(crv, section_tolerance)
+    lengths = frame_lengths(crv, frames) if len(widths) > 1 or len(heights) > 1 or colour_values else []
+    if len(widths) == 1 and len(heights) == 1:
+        # constant section, as before
+        profiles = [create_rounded_rectangle(widths[0], heights[0], fillet_count)] * len(frames)
+    else:
+        profiles = [create_rounded_rectangle(w, h, fillet_count) for w, h in
+                    zip(per_section("width", widths, crv, lengths),
+                        per_section("height", heights, crv, lengths))]
+    colours = per_section("colours", colour_values, crv, lengths)
+    if colours:
+        colours = [sl.argb_to_color([round(c) for c in argb]) for argb in colours]
     # orient sections
     sections = []
-    for frame in frames:
+    for frame, profile in zip(frames, profiles):
         pl = rg.Polyline(profile)
         pl.Transform(rg.Transform.PlaneToPlane(rg.Plane.WorldXY, frame))
         sections.append(pl)
-    # optional mixing colours
-    colours = section_colours(crv, frames)
     # mesh loft
     loft = MeshLoft(sections, close_loft=closed, cap_loft=caps, colours=colours)
     return loft.mesh
