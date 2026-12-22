@@ -56,8 +56,8 @@ Optional inputs:
     max_bridge: Override of the material's longest bridge in mm (concrete 0).
     max_overhang_pct: Optional second overhang limit: edge step per layer as
         % of the bead width (e.g. 15). Not connected: angle limit only.
-    show_support: Builds the coloured filament preview `e` (default True;
-        False skips the mesh). The check and its warning always run.
+    show_support: True builds the coloured filament preview `e` (default
+        False: `e` stays empty). The check and its warning always run.
 
 Outputs:
     a: Grasshopper tree of open polyline point rows.
@@ -1161,7 +1161,7 @@ def _validate_inputs():
     bead_width_value = (
         _validate_scalar("bead_width", bead_width_raw, errors, minimum=0) if bead_width_raw is not None else None
     )
-    show_support_value = _validate_bool("show_support", _get_param("show_support", True), errors)
+    show_support_value = _validate_bool("show_support", _get_param("show_support", False), errors)
 
     if gate_threshold_value is not None:
         gate_threshold_value = gl.minmaxcap(0.0, 1.0, gate_threshold_value)
