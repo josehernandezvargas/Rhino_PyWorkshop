@@ -23,7 +23,7 @@ with optional back-side support indents propagated into lower layers.
 Inputs:
     front_lines: Front line of each layer, one branch per layer (tree access).
     back_lines: Back line of each layer, one branch per layer (tree access).
-        All back lines must lie in one plane, vertical or leaning.
+        Each one is used as a straight line; they may differ between layers.
     div_dist: Target division distance along each sliced front curve.
     num_u: Base U periodicity for seed openings.
     num_v: Base V periodicity for seed rows.
@@ -84,7 +84,7 @@ The layer height is measured from the lines. A layer with a missing line is
 skipped with a warning and leaves an empty branch in a, front_rows and back_rows.
 
 Most functions are the same as in sampled_freeform_triangles.py. What differs is
-how the rows are read (read_line_stacks), the back plane (BackPlane) and the ends
+how the rows are read (read_line_stacks), the back plane of each layer (BackPlane) and the ends
 of the back row (_build_angled_back_stacks). PROMOTE TO LIBS (to evaluate): the
 functions both scripts share.
 """
@@ -260,25 +260,25 @@ def _distance(a, b):
     return _sub_points(a, b).Length
 
 
-# Plane through the back lines. `inward` lies in the layer plane, perpendicular to
-# the back lines: depth is measured along it, so points never leave their layer
-# (the closest point on a leaning wall is on another height).
-BackPlane = namedtuple("BackPlane", "origin normal inward")
+# Back of one layer: a point of its back line and the direction perpendicular to
+# that line within the layer. Depth is measured along it, so points never leave
+# their layer (the closest point on a leaning wall is on another height).
+BackPlane = namedtuple("BackPlane", "origin inward")
 
 
 def _offset_data_from_back_plane(pt, back_plane, tangent, angle, stand_off):
     """Return displaced-point data using depth = front-to-back gap minus stand-off."""
     pt = _point3d(pt)
-    distance = _dot(_sub_points(pt, back_plane.origin), back_plane.normal) / _dot(back_plane.inward, back_plane.normal)
+    distance = _dot(_sub_points(pt, back_plane.origin), back_plane.inward)
     back_pt = _add_point_vector(pt, _scale(back_plane.inward, -distance))
     to_front = _scale(back_plane.inward, -1.0 if distance < 0.0 else 1.0)
 
     tangent_on_back = Rhino.Geometry.Vector3d(tangent)
     tangent_on_back -= _scale(to_front, _dot(tangent_on_back, to_front))
     if tangent_on_back.Length <= 1e-9:
-        tangent_on_back = Rhino.Geometry.Vector3d.CrossProduct(back_plane.normal, to_front)
+        tangent_on_back = Rhino.Geometry.Vector3d.CrossProduct(to_front, Rhino.Geometry.Vector3d.ZAxis)
         if tangent_on_back.Length <= 1e-9:
-            tangent_on_back = Rhino.Geometry.Vector3d.CrossProduct(to_front, Rhino.Geometry.Vector3d.ZAxis)
+            tangent_on_back = Rhino.Geometry.Vector3d.CrossProduct(to_front, Rhino.Geometry.Vector3d.XAxis)
     tangent_on_back.Unitize()
 
     depth = max(0.0, abs(distance) - float(stand_off))
@@ -452,11 +452,45 @@ def _fit_plane(pts, message):
     return plane
 
 
+def _layer_back_plane(back, up):
+    """BackPlane of one layer from the straight line between its back line's ends."""
+    inward = Rhino.Geometry.Vector3d.CrossProduct(up, _sub_points(back.PointAtEnd, back.PointAtStart))
+    if inward.Length <= _model_tolerance():
+        raise io.ValidationError("A back line starts and ends at the same point.")
+    inward.Unitize()
+    return BackPlane(back.PointAtStart, inward)
+
+
+def _report_back_variation(backs, back_planes, rows):
+    """Warn about back lines that bend, or that jump away from the layer below."""
+    limit = 10.0 * _model_tolerance()
+    bends = []
+    jumps = []
+    for n, (back, plane) in enumerate(zip(backs, back_planes)):
+        ok, pline = back.TryGetPolyline()
+        pts = list(pline) if ok else _curve_samples(back, 50)
+        bends.append((max(abs(_dot(_sub_points(pt, plane.origin), plane.inward)) for pt in pts), rows[n]))
+        if n > 0:
+            below = back_planes[n - 1]
+            jump = max(abs(_dot(_sub_points(pt, below.origin), below.inward))
+                       for pt in (back.PointAtStart, back.PointAtEnd))
+            jumps.append((jump / (rows[n] - rows[n - 1]), rows[n]))
+    bent = [item for item in bends if item[0] > limit]
+    if bent:
+        _report("{} back line(s) are not straight and are used as straight lines; the largest bend is "
+                "{:.2f} on layer {}.".format(len(bent), *max(bent)))
+    typical = sorted(item[0] for item in jumps)[len(jumps) // 2]  # a leaning wall moves on every layer
+    odd = [item for item in jumps if item[0] > typical + limit]
+    if odd:
+        shown = ", ".join("{} ({:.2f})".format(row, jump) for jump, row in odd[:10]) + (", ..." if len(odd) > 10 else "")
+        _report("The back line moves more than usual from the layer below, on layers: {}".format(shown))
+
+
 def read_line_stacks(max_layers=None):
     """Read front_lines and back_lines and measure what the surfaces used to give.
 
     Returns a dict with the curves of the usable layers, their branch numbers
-    (`rows`) out of `total`, the back plane, the layer height and whether the
+    (`rows`) out of `total`, the back plane of each one, the layer height and whether the
     layers are horizontal.
     """
     fronts, backs = _read_layers("front_lines"), _read_layers("back_lines")
@@ -488,13 +522,8 @@ def read_line_stacks(max_layers=None):
     if steps[-1] - steps[0] > 10.0 * _model_tolerance():
         _report("Layer heights vary from {:.2f} to {:.2f}; using {:.2f}.".format(steps[0], steps[-1], layer_height))
 
-    back_pts = [pt for back in backs for pt in _curve_samples(back)]
-    plane = _fit_plane(back_pts, "back_lines must all lie in one plane.")
-    normal = Rhino.Geometry.Vector3d(plane.Normal)
-    inward = _sub_points(normal, _scale(up, _dot(normal, up)))
-    if inward.Length <= 0.1:
-        raise io.ValidationError("The back lines lie almost flat in the layers.")
-    inward.Unitize()
+    back_planes = [_layer_back_plane(back, up) for back in backs]
+    _report_back_variation(backs, back_planes, rows)
     return {
         "front": fronts,
         "back": backs,
@@ -502,7 +531,7 @@ def read_line_stacks(max_layers=None):
         "total": total,
         "layer_height": layer_height,
         "horizontal": abs(up.Z) > 0.99999,
-        "back_plane": BackPlane(plane.Origin, normal, inward),
+        "back_planes": back_planes,
     }
 
 
@@ -1559,22 +1588,21 @@ def _is_past_back_ends(back_curve, pts):
     return any(not -tol <= _along_back(back_curve, pt) <= length + tol for pt in pts)
 
 
-def _build_angled_back_stacks(front_point_stack, front_curve_stack, back_line_stack, back_plane, angle, nozzle, overlap):
+def _build_angled_back_stacks(front_point_stack, front_curve_stack, back_line_stack, back_planes, angle, nozzle, overlap):
     """Build back-row points/curves in the same parametric order as the front rows.
 
     Each back row point is projected from its corresponding front sample onto the
     back plane, then shifted laterally by the same angle term used by the
     opening geometry. The shift moves the whole row sideways, so the points
     beyond the back line are dropped and its own start and end are added: every
-    row covers exactly its back line. The back lines are straight (they lie in
-    the back plane and in the layer), so the row curve is a line.
+    row covers its back line, taken as straight from start to end.
     """
     stand_off = float(nozzle) * (1.0 - float(overlap))
     tol = _model_tolerance()
     angled_point_stack = []
     angled_curve_stack = []
 
-    for row_pts, front_curve, back_line in zip(front_point_stack, front_curve_stack, back_line_stack):
+    for row_pts, front_curve, back_line, back_plane in zip(front_point_stack, front_curve_stack, back_line_stack, back_planes):
         back_curve = Rhino.Geometry.LineCurve(back_line.PointAtStart, back_line.PointAtEnd)
         length = back_curve.GetLength()
         inner = []
@@ -1624,7 +1652,7 @@ def build_curve_stacks(
         front_point_stack,
         front_curve_stack,
         lines["back"],
-        lines["back_plane"],
+        lines["back_planes"],
         angle,
         nozzle,
         overlap,
@@ -1643,7 +1671,7 @@ def _touches_front_ends(curve, pts):
     return False
 
 
-def filter_openings_at_ends(source_event_stack, curve_stack, back_curve_stack, back_plane, nozzle, overlap, backface_reduction):
+def filter_openings_at_ends(source_event_stack, curve_stack, back_curve_stack, back_planes, nozzle, overlap, backface_reduction):
     """Drop the openings that reach an end of the front line on any layer.
 
     They would move the end of the front row. Openings that only reach past the
@@ -1665,7 +1693,7 @@ def filter_openings_at_ends(source_event_stack, curve_stack, back_curve_stack, b
                 points = _resolve_opening_geometry(
                     rs.EvaluateCurve(curve, param),
                     curve,
-                    back_plane,
+                    back_planes[row_idx + n],
                     propagated,
                     event_angle,
                     nozzle,
@@ -2094,7 +2122,7 @@ def build_random_seed_source_events(curve_stack, random_seeds):
     return event_stack
 
 
-def build_opening_contours(source_event_stack, curve_stack, back_plane, angle, nozzle, overlap, backface_reduction):
+def build_opening_contours(source_event_stack, curve_stack, back_planes, angle, nozzle, overlap, backface_reduction):
     """Build one contour loop per source opening from pt_before and pt_after rows."""
     contours = []
 
@@ -2129,7 +2157,7 @@ def build_opening_contours(source_event_stack, curve_stack, back_plane, angle, n
                 geometry = _resolve_opening_geometry(
                     event_pt,
                     target_curve,
-                    back_plane,
+                    back_planes[target_row_idx],
                     propagated,
                     event_angle,
                     nozzle,
@@ -2152,7 +2180,7 @@ def build_opening_contours(source_event_stack, curve_stack, back_plane, angle, n
     return contours
 
 
-def build_support_events(curve_stack, back_curve_stack, back_plane, source_event_stack, angle, nozzle, overlap, layer_height, max_overhang, backface_reduction):
+def build_support_events(curve_stack, back_curve_stack, back_planes, source_event_stack, angle, nozzle, overlap, layer_height, max_overhang, backface_reduction):
     """Propagate minimal back-side support indents into lower rows.
 
     The support depth tapers by `layer_height * tan(max_overhang)` per layer.
@@ -2188,7 +2216,7 @@ def build_support_events(curve_stack, back_curve_stack, back_plane, source_event
             geometry = _resolve_opening_geometry(
                 event_pt,
                 curve,
-                back_plane,
+                back_planes[row_idx],
                 width,
                 event_angle,
                 nozzle,
@@ -2225,7 +2253,7 @@ def build_support_events(curve_stack, back_curve_stack, back_plane, source_event
                     target_tangent = _vector3d(rs.VectorUnitize(rs.CurveTangent(target_front_curve, target_front_param)))
                     target_data = _offset_data_from_back_plane(
                         target_front_pt,
-                        back_plane,
+                        back_planes[target_row_idx],
                         target_tangent,
                         event_angle,
                         stand_off,
@@ -2272,7 +2300,7 @@ def build_support_events(curve_stack, back_curve_stack, back_plane, source_event
     return support_event_stack
 
 
-def build_output_points_from_events(point_stack, curve_stack, back_plane, event_stack, angle, nozzle, overlap, backface_reduction):
+def build_output_points_from_events(point_stack, curve_stack, back_planes, event_stack, angle, nozzle, overlap, backface_reduction):
     """Emit front rows by merging base contour points with opening events."""
     output = []
 
@@ -2288,7 +2316,7 @@ def build_output_points_from_events(point_stack, curve_stack, back_plane, event_
             geometry = _resolve_opening_geometry(
                 event_pt,
                 curve,
-                back_plane,
+                back_planes[row_idx],
                 width,
                 event_angle,
                 nozzle,
@@ -2530,7 +2558,7 @@ def build_gradient_preview(front_srf, img, param_config, opening_width, opening_
 
 
 def _run(validated):
-    back_plane = validated["lines"]["back_plane"]
+    back_planes = validated["lines"]["back_planes"]
     point_stack, curve_stack, back_point_stack, back_curve_stack = build_curve_stacks(
         validated["lines"],
         validated["div_dist"],
@@ -2573,7 +2601,7 @@ def _run(validated):
             source_event_stack,
             curve_stack,
             back_curve_stack,
-            back_plane,
+            back_planes,
             validated["nozzle"],
             validated["overlap"],
             validated["backface_reduction"],
@@ -2588,7 +2616,7 @@ def _run(validated):
             build_support_events(
                 curve_stack,
                 back_curve_stack,
-                back_plane,
+                back_planes,
                 source_event_stack,
                 validated["angle"],
                 validated["nozzle"],
@@ -2603,7 +2631,7 @@ def _run(validated):
         output = build_output_points_from_events(
             point_stack,
             curve_stack,
-            back_plane,
+            back_planes,
             opening_event_stack,
             validated["angle"],
             validated["nozzle"],
@@ -2618,7 +2646,7 @@ def _run(validated):
         opening_contours = build_opening_contours(
             source_event_stack,
             curve_stack,
-            back_plane,
+            back_planes,
             validated["angle"],
             validated["nozzle"],
             validated["overlap"],
@@ -2639,7 +2667,7 @@ def _run(validated):
             source_event_stack,
             curve_stack,
             back_curve_stack,
-            back_plane,
+            back_planes,
             validated["nozzle"],
             validated["overlap"],
             validated["backface_reduction"],
@@ -2654,7 +2682,7 @@ def _run(validated):
             build_support_events(
                 curve_stack,
                 back_curve_stack,
-                back_plane,
+                back_planes,
                 source_event_stack,
                 validated["angle"],
                 validated["nozzle"],
@@ -2669,7 +2697,7 @@ def _run(validated):
         output = build_output_points_from_events(
             point_stack,
             curve_stack,
-            back_plane,
+            back_planes,
             opening_event_stack,
             validated["angle"],
             validated["nozzle"],
@@ -2680,7 +2708,7 @@ def _run(validated):
         opening_contours = build_opening_contours(
             source_event_stack,
             curve_stack,
-            back_plane,
+            back_planes,
             validated["angle"],
             validated["nozzle"],
             validated["overlap"],
